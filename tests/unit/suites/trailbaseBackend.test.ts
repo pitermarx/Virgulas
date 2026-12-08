@@ -1,6 +1,6 @@
 import { describe, it } from 'bun:test'
 // TrailBase adapter suite (PR 3): auth flows against a fake fetch, the
-// 401 → refresh → retry cycle, record mapping, error mapping, and the
+// 401/403 → refresh → retry cycle, record mapping, error mapping, and the
 // deleteUser capability (TrailBase supports self-service account deletion).
 
 import { trailbaseRaw, trailbaseAuth } from '../../../source/js/trailbaseBackend.js'
@@ -230,6 +230,33 @@ describe('trailbaseAuth — token refresh', () => {
           const persisted = JSON.parse(store.backendSession.get()!)
           assertEqual(persisted.tokens.auth_token, 'fresh-token', 'refreshed tokens persisted')
           assertEqual(persisted.tokens.refresh_token, 'ref-2', 'rotated refresh token persisted')
+      } finally {
+          fetcher.restore()
+          store.backendSession.del()
+      }
+  })
+
+  it('a 403 from the record API (expired auth token) also refreshes and retries', async () => {
+      seedSession('expired-token', 'ref-1')
+      const fetcher = fakeFetch([
+          (call) => {
+              if (call.url.endsWith('/api/records/v1/outlines?_limit=1')) {
+                  // TrailBase reports an expired auth token as 403, not 401.
+                  return call.authHeader?.includes('fresh-token') ? { status: 200, json: { records: [] } } : { status: 403, json: { error: 'unauthorized' } }
+              }
+              if (call.url.endsWith('/api/auth/v1/refresh')) {
+                  assertEqual(call.body.refresh_token, 'ref-1', 'refresh token sent')
+                  return { status: 200, json: { auth_token: 'fresh-token', refresh_token: 'ref-2' } }
+              }
+              return null
+          }
+      ])
+      try {
+          const raw = trailbaseRaw(CONFIG)
+          const record = await raw.readRaw()
+          assertEqual(record, null, 'the read recovers after the refresh')
+          const persisted = JSON.parse(store.backendSession.get()!)
+          assertEqual(persisted.tokens.auth_token, 'fresh-token', 'refreshed token persisted')
       } finally {
           fetcher.restore()
           store.backendSession.del()
