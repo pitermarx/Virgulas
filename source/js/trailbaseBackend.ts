@@ -3,10 +3,12 @@
 // no SDK (Rule 6: no new dependencies).
 //
 // TrailBase model: JWT auth tokens (~1h) + long-lived opaque refresh tokens;
-// requests attach `Authorization: Bearer <auth_token>`; a 401 is answered by
-// one token refresh + one retry before surfacing unauthenticated. Records are
-// exposed through a Record API over an `outlines` table whose ACL scopes every
-// row to its owner (`create: _REQ_.user = _USER_.id`,
+// requests attach `Authorization: Bearer <auth_token>`; a 401 or 403 is
+// answered by one token refresh + one retry before surfacing unauthenticated.
+// (TrailBase reports an expired auth token as 403 on the record API, so a
+// refresh that only reacted to 401 left a session stuck until sign-out.)
+// Records are exposed through a Record API over an `outlines` table whose ACL
+// scopes every row to its owner (`create: _REQ_.user = _USER_.id`,
 // `update/delete: _ROW_.user = _USER_.id`) — the client supplies `user` and the
 // ACL server-verifies it against the JWT, the same trust shape as Supabase RLS.
 // `updated_at` is client-supplied (the same documented limitation as Supabase,
@@ -140,7 +142,12 @@ async function rawFetch(config: BackendConfig, path: string, init: RequestInit):
     return { status: response.status, json: await parseJson(response) }
 }
 
-/** Authenticated fetch with one transparent 401 → refresh → retry cycle. */
+/**
+ * Authenticated fetch with one transparent 401/403 → refresh → retry cycle.
+ * TrailBase answers an expired auth token with 403 on the record API (verified
+ * against the live instance, 2026-12), not only 401: refreshing on 401 alone
+ * left the ~1h JWT unrecoverable until the user signed out and back in.
+ */
 async function authedFetch(config: BackendConfig, path: string, init: RequestInit): Promise<TrailbaseResponse> {
     const session = readSession()
     if (!session) throw new StoreError('unauthenticated', 'Not signed in.')
@@ -158,7 +165,7 @@ async function authedFetch(config: BackendConfig, path: string, init: RequestIni
     }
 
     let response = await doFetch(session.tokens.auth_token)
-    if (response.status === 401 && session.tokens.refresh_token) {
+    if ((response.status === 401 || response.status === 403) && session.tokens.refresh_token) {
         const refreshed = await rawFetch(config, '/api/auth/v1/refresh', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
