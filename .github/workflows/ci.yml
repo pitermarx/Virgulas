@@ -162,7 +162,7 @@ jobs:
             db: { port: 32002, shadow_port: 32003 },
             'db.pooler': { port: 32004 },
             studio: { port: 32005 },
-            inbucket: { port: 32006 },
+            local_smtp: { port: 32006 },
             analytics: { port: 32007 },
           }
 
@@ -345,7 +345,7 @@ jobs:
         run: bunx supabase link --project-ref "${{ steps.project.outputs.project_ref }}"
 
       - name: Publish latest migrations
-        run: bunx supabase db push --linked --include-all
+        run: bunx supabase db push --remote --include-all --yes
 
   release:
     name: Publish Release

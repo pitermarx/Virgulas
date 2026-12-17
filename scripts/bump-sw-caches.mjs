@@ -4,38 +4,19 @@
  *
  * Stored hashes live in scripts/.sw-cache-hashes.json (committed to the repo).
  *
- * Groups mirror the *_SHELL arrays in source/sw.js — update both together
- * when adding or removing files from a pre-cached shell.
+ * The groups live in scripts/sw-cache.ts and mirror the *_SHELL arrays in
+ * source/sw.js — update both together when adding or removing files from a
+ * pre-cached shell.
  */
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { hashGroup } from './sw-cache.ts'
+import { cacheGroups, hashGroup } from './sw-cache.ts'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 const ROOT = resolve(__dirname, '..')
 const SW_PATH = join(ROOT, 'source', 'sw.js')
 const HASHES_PATH = join(__dirname, '.sw-cache-hashes.json')
-
-const GROUPS = {
-    FONTS_CACHE: [
-        join(ROOT, 'source', 'fonts'),
-        join(ROOT, 'source', 'media'),
-    ],
-    APP_CACHE: [
-        join(ROOT, 'source', 'index.html'),
-        // Not version.json: the release job rewrites it on every version bump,
-        // and the worker serves it network-first, so a release would otherwise
-        // force a cache bump on the next unrelated push.
-        join(ROOT, 'source', 'site.webmanifest'),
-        join(ROOT, 'source', 'css'),
-        join(ROOT, 'source', 'js'),
-        join(ROOT, 'source', 'components'),
-        join(ROOT, 'tsconfig.json'),
-        // Not package.json: the release job rewrites its version on every bump,
-        // like version.json, and the app bundle is already hashed via source/js.
-    ],
-}
 
 async function exists(p) {
     try { await stat(p); return true } catch { return false }
@@ -52,15 +33,16 @@ async function main() {
         ? JSON.parse(await readFile(HASHES_PATH, 'utf8'))
         : {}
 
+    const groups = cacheGroups(ROOT)
     const current = {}
-    for (const [key, paths] of Object.entries(GROUPS)) {
+    for (const [key, paths] of Object.entries(groups)) {
         current[key] = await hashGroup(ROOT, paths)
     }
 
     let sw = await readFile(SW_PATH, 'utf8')
     const bumped = []
 
-    for (const key of Object.keys(GROUPS)) {
+    for (const key of Object.keys(groups)) {
         if (current[key] === stored[key]) continue
         const before = sw
         sw = sw.replace(

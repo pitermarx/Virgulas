@@ -16,12 +16,13 @@ Before branching, determine what changed:
 
 | Changed files | Script to run |
 |---|---|
-| `source/css/`, `source/js/`, `source/index.html`, `source/sw.js`, `source/fonts/`, `source/media/` | `bun run sw:bump` |
+| `source/css/`, `source/js/`, `source/index.html`, `source/sw.js`, `source/fonts/`, `source/media/`, `bun.lock` | `bun run sw:bump` |
 | Nothing in the above groups | No script needed |
 
-Run `bun run sw:bump` whenever any app file changes. It hashes the source groups
-and bumps `APP_CACHE`/`FONTS_CACHE` in `source/sw.js`. It is idempotent and safe to
-run even when nothing changed — it will report "nothing bumped".
+Run `bun run sw:bump` whenever any app file or dependency changes. It hashes
+the source groups and `bun.lock`, then bumps `APP_CACHE`/`FONTS_CACHE` in
+`source/sw.js`. It is idempotent and safe to run even when nothing changed — it
+will report "nothing bumped".
 
 ## Procedure
 
