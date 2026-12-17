@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { assert, assertEqual } from '../testing.js'
-import { hashGroup } from '../../../scripts/sw-cache.js'
+import { cacheGroups, hashGroup } from '../../../scripts/sw-cache.js'
 
 async function withFixture(fn: (root: string, file: string) => Promise<void>): Promise<void> {
     const root = await mkdtemp(path.join(os.tmpdir(), 'sw-cache-'))
@@ -39,6 +39,26 @@ describe('service worker cache hash — hashGroup', () => {
             const after = await hashGroup(root, [file])
 
             assert(before !== after, 'different content should hash differently')
+        })
+    })
+})
+
+describe('service worker cache groups — APP_CACHE', () => {
+
+    it('hashes bun.lock but keeps the version-bearing package.json out', async () => {
+        await withFixture(async (root) => {
+            const lockfile = path.join(root, 'bun.lock')
+            await writeFile(lockfile, 'preact = 11.3.0\n', 'utf8')
+            const paths = cacheGroups(root).APP_CACHE
+
+            assert(paths.includes(lockfile), 'bun.lock belongs to APP_CACHE')
+            assert(!paths.includes(path.join(root, 'package.json')), 'package.json stays outside APP_CACHE')
+
+            const before = await hashGroup(root, paths)
+            await writeFile(lockfile, 'preact = 11.3.1\n', 'utf8')
+            const after = await hashGroup(root, paths)
+
+            assert(before !== after, 'a dependency lockfile change must change the APP_CACHE hash')
         })
     })
 })

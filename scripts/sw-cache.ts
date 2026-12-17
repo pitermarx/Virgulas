@@ -11,6 +11,40 @@ import { createHash } from 'node:crypto'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 
+export interface CacheGroups {
+    FONTS_CACHE: string[]
+    APP_CACHE: string[]
+}
+
+/**
+ * The files and directories hashed into each cache group under `root`.
+ * Groups mirror the *_SHELL arrays in source/sw.js — update both together
+ * when adding or removing files from a pre-cached shell.
+ */
+export function cacheGroups(root: string): CacheGroups {
+    return {
+        FONTS_CACHE: [
+            join(root, 'source', 'fonts'),
+            join(root, 'source', 'media'),
+        ],
+        APP_CACHE: [
+            join(root, 'source', 'index.html'),
+            // Not version.json: the release job rewrites it on every version bump,
+            // and the worker serves it network-first, so a release would otherwise
+            // force a cache bump on the next unrelated push.
+            join(root, 'source', 'site.webmanifest'),
+            join(root, 'source', 'css'),
+            join(root, 'source', 'js'),
+            join(root, 'source', 'components'),
+            join(root, 'tsconfig.json'),
+            // Dependencies change the built bundle, so the lockfile belongs to
+            // the app shell. Not package.json: the release job rewrites its
+            // version on every bump, like version.json.
+            join(root, 'bun.lock'),
+        ],
+    }
+}
+
 async function exists(p: string): Promise<boolean> {
     try { await stat(p); return true } catch { return false }
 }
