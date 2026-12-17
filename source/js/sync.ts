@@ -2,8 +2,8 @@
 // facade the UI calls, and the background poll.
 //
 // The pull-before-push step itself lives in syncEngine.ts; the save debounce
-// and the deferred push live in remoteSave.ts. This module only decides *when*
-// to run a step and over which backend.
+// lives in savePipeline.ts and the Remote save edge in persistence.ts. This
+// module only decides *when* to run a step and over which backend.
 
 import { signal } from '@preact/signals'
 import { store } from './utils.js'
@@ -128,6 +128,8 @@ export const remoteSync = {
 // ── Background polling (docs §6.4) ───────────────────────────────────────────
 
 let _pollingInterval: ReturnType<typeof setInterval> | null = null
+let _visibilityHandler: (() => void) | null = null
+let _onlineHandler: (() => void) | null = null
 
 /**
  * Background poll interval. `window.__syncPollIntervalMs` is a Playwright seam:
@@ -142,18 +144,46 @@ export function resolvePollIntervalMs(): number {
     return 60_000
 }
 
+/** Polls only while the page is visible and the browser reports a network. */
+export function canPollNow(): boolean {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
+    return true
+}
+
+function pollNow() {
+    if (!canPollNow()) return
+    void syncOnce({ attempt: createRemoteSyncAttempt() })
+}
+
 /** The poll only decides when to look; `syncOnce` decides what a look means
  * (unchanged head, a merge, a pending conflict, or still typing). */
 export function startPolling() {
     stopPolling()
-    _pollingInterval = setInterval(() => {
-        void syncOnce({ attempt: createRemoteSyncAttempt() })
-    }, resolvePollIntervalMs())
+    _pollingInterval = setInterval(pollNow, resolvePollIntervalMs())
+    if (typeof document !== 'undefined') {
+        _visibilityHandler = () => {
+            if (document.visibilityState === 'visible') pollNow()
+        }
+        document.addEventListener('visibilitychange', _visibilityHandler)
+    }
+    if (typeof window !== 'undefined') {
+        _onlineHandler = () => pollNow()
+        window.addEventListener('online', _onlineHandler)
+    }
 }
 
 export function stopPolling() {
     if (_pollingInterval !== null) {
         clearInterval(_pollingInterval)
         _pollingInterval = null
+    }
+    if (typeof document !== 'undefined' && _visibilityHandler) {
+        document.removeEventListener('visibilitychange', _visibilityHandler)
+        _visibilityHandler = null
+    }
+    if (typeof window !== 'undefined' && _onlineHandler) {
+        window.removeEventListener('online', _onlineHandler)
+        _onlineHandler = null
     }
 }

@@ -18,6 +18,7 @@ import { biometrics } from './biometrics.js'
 import { captureOnly } from './capture.js'
 import { CorruptEnvelopeError, WrongPassphraseError } from './crypto2.js'
 import { modeLabel, isEncryptedMode } from './modes.js'
+import { documentLockHeldElsewhere, tabLockState } from './tabLock.js'
 
 const authHasLocalData = signal(false)
 const authHasEncryptedStorage = signal(true)
@@ -55,6 +56,12 @@ const serverLabel = (): string => {
 const isRemoteSessionValid = () => authMode.value === 'remote' && !!authUser.value
 const isLocalCreate = () => authMode.value === 'local' && !authHasLocalData.value
 
+export function clearLockFeedback() {
+  unlockError.value = ''
+  unlockMessage.value = ''
+  unlockFailure.value = null
+}
+
 export async function initAuthState(options: { forceLockScreen?: boolean } = {}) {
   const bootstrap = await persistence.getAuthBootstrap(options)
   authMode.value = bootstrap.mode as PersistenceMode
@@ -63,6 +70,13 @@ export async function initAuthState(options: { forceLockScreen?: boolean } = {})
   browserSupportWarning.value = bootstrap.browserSupportWarning
   username.value = bootstrap.lastUsername || ''
   authUser.value = bootstrap.user || null
+
+  // A persistent document already open elsewhere must not reach the lock form:
+  // show the takeover screen instead. Memory mode is not exclusive.
+  if (bootstrap.mode !== 'memory' && tabLockState.peek() !== 'leader' && await documentLockHeldElsewhere()) {
+    tabLockState.value = 'secondary'
+    return
+  }
 
   // Memory mode: skip the lock screen entirely.
   if (bootstrap.mode === 'memory') {

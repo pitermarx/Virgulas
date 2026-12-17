@@ -10,7 +10,7 @@ import { test, expect, encryptMockDoc, installMockSupabase, unlockRemote, type P
  */
 const PASSPHRASE = 'sync-pass';
 
-const bootRemote = async (page: Page) => {
+const bootRemote = async (page: Page, options: { speedUpPolling?: boolean } = {}) => {
     const record = await encryptMockDoc(
         { id: 'root', text: 'Root', children: [{ id: 'n1', text: 'Sync Node', children: [] }] },
         PASSPHRASE
@@ -21,7 +21,7 @@ const bootRemote = async (page: Page) => {
         resetStorage: true,
         // Every head probe reports a fresh timestamp, so each poll pulls.
         headAdvances: true,
-        speedUpPolling: true,
+        speedUpPolling: options.speedUpPolling ?? true,
         userEmail: 'poll@test.com'
     });
     await page.goto('/');
@@ -108,5 +108,24 @@ test.describe('Sync polling', () => {
         });
 
         await expect.poll(() => headCalls(page), { timeout: 10000, intervals: [100] }).toBeGreaterThan(baseline);
+    });
+
+    test('polls only while the page is visible', async ({ page }) => {
+        // Keep the real 60 s interval: this test drives the visibility events
+        // directly, so no background tick can mask a wrong gate.
+        await bootRemote(page, { speedUpPolling: false });
+        const baseline = await headCalls(page);
+
+        await page.evaluate(() => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        expect(await headCalls(page)).toBe(baseline);
+
+        await page.evaluate(() => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await expect.poll(() => headCalls(page), { timeout: 5000, intervals: [100] }).toBeGreaterThan(baseline);
     });
 });

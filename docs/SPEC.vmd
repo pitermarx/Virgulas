@@ -223,6 +223,12 @@
       - Every write is debounced: changes are flushed to disk ~1 second after the last edit
       - A failed disk write is reported as the same save-failed toolbar state instead of being silently dropped
       - If the API is not supported in the current browser, the File mode button shows an error
+    + MULTIPLE TABS
+      - Only one tab may hold a persistent document (Local, Remote or File) open for editing at a time
+      - A second tab shows "Open in another tab" with a "Take over here" action
+      - Taking over flushes and locks the first tab before the second tab may unlock
+      - Memory mode is not exclusive: it has no stored document to overwrite
+      - The background poll runs only in the tab that holds the document, and only while the page is visible and online
   + ENCRYPTION
     Applies to Local and Remote modes. File mode is unencrypted (plain VMD on disk).
     The passphrase is the single secret the user must know. It is never stored or transmitted.

@@ -60,6 +60,7 @@ import { cached } from './cachedStore.js'
 import { documentsEquivalent, merge } from './merge.js'
 import { applyIntro, getIntroText, loadIntroDocument } from './intro.js'
 import { describeBrowserSupport, normalizeMode } from './modes.js'
+import { acquireDocumentLock, releaseDocumentLock, TabLockedError } from './tabLock.js'
 
 export type PersistenceMode = 'local' | 'remote' | 'filesystem' | 'memory'
 
@@ -199,6 +200,7 @@ effect(() => {
   keySession.lock()
   sessionState.value = 'locked'
   teardownRemoteStore()
+  releaseDocumentLock('idle')
   remoteRekeyedNotice.value = true
 })
 
@@ -634,21 +636,33 @@ async function moveToFilesystem(): Promise<boolean> {
 async function unlock(code: string, options: UnlockOptions = {}) {
   const mode = options.mode || 'local'
   if (mode === 'memory') {
+    // Memory has no stored document to race; switching to it also frees the
+    // persistent session's lock for another tab.
+    releaseDocumentLock('idle')
     return unlockMemory()
   }
-  if (mode === 'filesystem') {
-    return unlockFilesystem(options.initialDoc)
+  if (!(await acquireDocumentLock())) {
+    throw new TabLockedError()
   }
-  if (mode === 'remote') {
-    return unlockRemote({
-      passphrase: code,
-      username: options.username || '',
-      password: options.password || '',
-      trustSession: !!options.trustSession,
-      initialDoc: options.initialDoc
-    })
+  try {
+    if (mode === 'filesystem') {
+      return await unlockFilesystem(options.initialDoc)
+    }
+    if (mode === 'remote') {
+      return await unlockRemote({
+        passphrase: code,
+        username: options.username || '',
+        password: options.password || '',
+        trustSession: !!options.trustSession,
+        initialDoc: options.initialDoc
+      })
+    }
+    return await unlockLocal(code, options.initialDoc)
+  } catch (error) {
+    // A failed unlock must not keep another tab out of the document.
+    if (sessionState.value === 'locked') releaseDocumentLock('idle')
+    throw error
   }
-  return unlockLocal(code, options.initialDoc)
 }
 
 export default {
@@ -859,12 +873,18 @@ export default {
   async lock() {
     // Flush pending work (local write; remote push if a remote session is active)
     // before dropping the key, so locking cannot lose the most recent edit.
-    await flushPendingSave()
-    stopPolling()
-    clearPendingSave()
-    keySession.lock()
-    teardownRemoteStore()
-    sessionState.value = 'locked'
+    // Even a failed flush must still stop writes: a takeover releases this tab's
+    // lock right after, and leaving the session open would let two writers run.
+    try {
+      await flushPendingSave()
+    } finally {
+      stopPolling()
+      clearPendingSave()
+      keySession.lock()
+      teardownRemoteStore()
+      sessionState.value = 'locked'
+      releaseDocumentLock('idle')
+    }
   },
   async signOut() {
     stopPolling()
@@ -885,6 +905,7 @@ export default {
     await remoteSync.signOut()
     authMode.value = 'remote'
     rememberMode('remote')
+    releaseDocumentLock('idle')
   },
   /**
    * Deletes the signed-in user's server-side data, then clears the local session
@@ -933,6 +954,7 @@ export default {
 
     await remoteSync.signOut()
     authMode.value = 'remote'
+    releaseDocumentLock('idle')
   },
   async pickNewFile() {
     await fileHandleStore.pickNewFile()
@@ -954,6 +976,7 @@ export default {
     clearPendingSave()
     keySession.lock()
     sessionState.value = 'locked'
+    releaseDocumentLock('idle')
     localSaveFailed.value = false
     outline.reset()
     authMode.value = 'local'

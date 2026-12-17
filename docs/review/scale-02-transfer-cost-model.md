@@ -26,8 +26,8 @@ A counter-based Playwright test that bounds requests and bytes over a simulated 
 
 - **Phase:** [4 — Decide and measure](README.md#phase-4)
 - **Size:** S
-- **Do these first:** [sync-09](sync-09-retry-and-polling-hygiene.md)
+- **Do these first:** —
 - **Unblocks:** —
 - **Its decision changes how these are built:** —
 - **Shaped by:** [sync-07](sync-07-full-document-transfer-and-double-download.md)
-- **Related:** [sync-09](sync-09-retry-and-polling-hygiene.md)
+- **Related:** —

@@ -35,7 +35,8 @@ test('the e2e introspection seam is populated only in the test build', async ({ 
         'outline',
         'persistence',
         'pendingConflicts',
-        'randomId'
+        'randomId',
+        'tabLockState'
     ].sort());
 
     // The passphrase accessor must not exist in any build (sec-05).

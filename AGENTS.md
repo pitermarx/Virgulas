@@ -342,13 +342,13 @@ Link the hosted project and push migrations:
 ```bash
 bunx supabase login
 bunx supabase link --project-ref <your-project-ref>
-bunx supabase db push --linked
+bunx supabase db push --remote
 ```
 
 Preview migration application without applying:
 
 ```bash
-bunx supabase db push --linked --dry-run
+bunx supabase db push --remote --dry-run
 ```
 
 ---
@@ -447,8 +447,8 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
 
 - `app.ts`:
   App bootstrap, splash lifecycle, top-level render tree, modal orchestration.
-  Mounts `LockScreen` and `OptionsModal`; the auth and Options state live in
-  those modules, so this file only owns what composes them.
+  Mounts `LockScreen`, `TabTakeoverScreen` and `OptionsModal`; the auth and Options
+  state live in those modules, so this file only owns what composes them.
 - `components/outline.ts`:
   The outliner surface: the node tree and its text/description editors, search results, and the
   global keyboard/hash entry points. Focus/selection comes from `focus.ts`.
@@ -459,6 +459,8 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   The tasks panel: grouped pending/scheduled/done rows and the scheduled window.
 - `components/conflictModal.ts`:
   The blocking sync-conflict dialog.
+- `components/tabLock.ts`:
+  The blocking "Open in another tab" takeover screen.
 - `focus.ts`:
   Focus/selection state (`focusId`, `focusType`, `selectedIds`, the `focus` object) and the DOM
   transfer/blur helpers shared by the components and `shortcuts.ts`.
@@ -532,9 +534,12 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   signals, and conflict resolution. Every caller decides *when* to sync; the
   *how* lives here only.
 - `sync.ts`:
-  Remote sync scheduling: backend resolution, the background poll (60 s, via
-  `syncOnce`), and the thin `remoteSync` auth facade over the resolved backend.
-  No client code, no row payloads, no secrets, no merge.
+  Remote sync scheduling: backend resolution, the visibility/online-gated
+  background poll (60 s, via `syncOnce`), and the thin `remoteSync` auth facade
+  over the resolved backend. No client code, no row payloads, no secrets, no merge.
+- `tabLock.ts`:
+  The single-writer tab lock: Web Locks leader election, the BroadcastChannel
+  takeover handoff, and the `tabLockState` the takeover screen reads.
 - `crypto2.ts`:
   Cryptographic primitives and key derivation (Web Crypto only).
 - `markdown.ts`:
@@ -653,10 +658,10 @@ left behind.
 
 A purge (`clearAppCaches`) first asks the worker to pause cache writes and drain the ones already in flight, then deletes, then resumes. Without that, a stale-while-revalidate write that started just before the delete could land after it and recreate the cache the purge just removed. The worker's `message` handler accepts only messages from its own origin.
 
-**Version bumps are automated.** `scripts/bump-sw-caches.mjs` hashes each file group and increments the matching version constant in `sw.js` only when the files have changed. Hashes are stored in `scripts/.sw-cache-hashes.json` (committed). The hashing itself lives in `scripts/sw-cache.ts` and is line-ending independent: text files are normalised to LF before hashing, so a clone with `core.autocrlf=true` computes the same hash as a Linux CI checkout. Binary assets are hashed byte for byte. `source/version.json` and `package.json` are deliberately outside the groups: the release job rewrites their version on every bump and the worker serves `version.json` network-first, so a release must not force a cache bump on the next push.
+**Version bumps are automated.** `scripts/bump-sw-caches.mjs` hashes each file group and increments the matching version constant in `sw.js` only when the files have changed. Hashes are stored in `scripts/.sw-cache-hashes.json` (committed). The hashing and group definitions live in `scripts/sw-cache.ts` and are line-ending independent: text files are normalised to LF before hashing, so a clone with `core.autocrlf=true` computes the same hash as a Linux CI checkout. Binary assets are hashed byte for byte. `bun.lock` is in `APP_CACHE` so dependency updates bump the bundle cache. `source/version.json` and `package.json` are deliberately outside the groups: the release job rewrites their version on every bump and the worker serves `version.json` network-first, so a release must not force a cache bump on the next push.
 
 - `bun install` runs the bump script automatically (via `postinstall`).
-- For changes to fonts, media, or app files, run `bun run sw:bump` before committing.
+- For changes to fonts, media, app files, or dependencies, run `bun run sw:bump` before committing.
 - To automate this for every push and enforce commit format, install Git hooks once per clone:
   ```bash
   bun run sw:hooks
@@ -665,7 +670,7 @@ A purge (`clearAppCaches`) first asks the worker to pause cache writes and drain
   - `pre-push` runs `sw:bump` and aborts the push if `sw.js` was modified, prompting you to commit the version bump first.
   - `commit-msg` validates Conventional Commits headers.
 
-**Adding a new file to a pre-cached shell:** add the path to the appropriate `*_SHELL` array in `source/sw.js`, add the same path (or its parent directory) to the matching group in `scripts/bump-sw-caches.mjs`, then run `bun run sw:bump`.
+**Adding a new file to a pre-cached shell:** add the path to the appropriate `*_SHELL` array in `source/sw.js`, add the same path (or its parent directory) to the matching group in `scripts/sw-cache.ts`, then run `bun run sw:bump`.
 
 ---
 
@@ -766,7 +771,7 @@ Workflows live in `.github/workflows/`.
 | `unit` | every push/PR | typecheck and the unit suite, once per run (the E2E shards used to repeat it) |
 | `test` | every push/PR | E2E sharded across 3 jobs, with cached Bun dependencies and Playwright browsers; uploads Playwright results artifacts and names retried tests in the job summary (fatal on `main` for assertion retries) |
 | `production-bundle` | every push/PR | builds the deploy bundle (`--no-sourcemap`, test hooks off), refuses a source map, and runs the behaviour specs that need no test seam against it; a failure blocks `deploy` |
-| `publish-db` | `main` only | `bunx supabase link --project-ref "$SUPABASE_PROJECT"` then `bunx supabase db push --linked --include-all` |
+| `publish-db` | `main` only | `bunx supabase link --project-ref "$SUPABASE_PROJECT"` then `bunx supabase db push --remote --include-all` |
 | `release` | `main` only | plans the semver bump with `scripts/release-from-commits.mjs`, creates the GitHub Release, commits the version bump |
 | `validate-image` | pull requests | builds the all-in-one image and boots it with `scripts/trailbase/smoke-image.sh` |
 | `publish-image` | `main` only | builds and boots a native-arch image (`scripts/trailbase/smoke-image.sh`), then builds the all-in-one image for `linux/amd64` and `linux/arm64`, pushes `ghcr.io/<owner>/virgulas-trailbase` (`latest`, `main`, `sha-<commit>`, plus the release version), and appends the pull command to the release notes |

@@ -29,10 +29,13 @@ import {
   LockScreen,
   SecureStoragePrompt,
   browserSupportWarning,
+  clearLockFeedback,
   initAuthState,
   isWizardOverlayOpen
 } from './lockScreen.js';
 import { OptionsModal } from './options.js';
+import { TabTakeoverScreen } from '../components/tabLock.js';
+import { setTakeoverHandler, tabLockState } from './tabLock.js';
 
 /**
  * The size-notice copy. Local mode offers the one-click Move flow, so its
@@ -69,6 +72,9 @@ const conflictDialogOpen = computed(() => pendingConflicts.value.length > 0);
 bindDialogFocus(conflictDialogOpen, { labelId: 'conflict-title' });
 bindDialogFocus(tasksPanelOpen, { labelId: 'tasks-panel-title', trap: false });
 
+// A takeover request must stop this tab's writes before it hands the lock over.
+setTakeoverHandler(async () => { await persistence.lock(); });
+
 function handOverToUnlockScreen() {
   captureOnly.value = false;
   render(html`<${Splash} />`, document.getElementById('app')!);
@@ -88,6 +94,25 @@ function startAuthBootstrap(options: { forceLockScreen?: boolean } = {}) {
       await initAuthState(options);
     } catch (error) {
       console.error('Failed to initialise app state', error);
+    } finally {
+      appReady.value = true;
+      scheduleSplashDismissal();
+    }
+  })();
+}
+
+/**
+ * Re-run the auth bootstrap after this tab acquired the document lock. The
+ * first boot already started the day ticker; only the lock screen state needs
+ * to be established again.
+ */
+function resumeAfterTakeover() {
+  void (async () => {
+    try {
+      clearLockFeedback();
+      await initAuthState();
+    } catch (error) {
+      console.error('Failed to resume after taking over the document', error);
     } finally {
       appReady.value = true;
       scheduleSplashDismissal();
@@ -175,6 +200,7 @@ if (!captureOnly.value) {
 }
 const Splash = () => {
   const ready = appReady.value;
+  const takeover = tabLockState.value === 'secondary' || tabLockState.value === 'waiting';
   let isLocked = false;
 
   // `transitionend` is the normal path to removal; `scheduleSplashDismissal`
@@ -209,7 +235,9 @@ const Splash = () => {
         <div class="tagline">Local-first browser outliner</div>
       </div>`}
 
-    ${ready && html`
+    ${ready && takeover && html`<${TabTakeoverScreen} onReady=${resumeAfterTakeover} />`}
+
+    ${ready && !takeover && html`
     <div class="app-shell">
       <div class=${`main-view ${isLocked || isWizardOverlayOpen() ? 'is-locked' : ''}`}>
         <main class="main-content" id="main-content" tabindex="-1"
@@ -315,6 +343,7 @@ export interface E2EExports {
   currentSearchMatchId: typeof currentSearchMatchId
   getFirstClosedParent: typeof getFirstClosedParent
   noteSlotChars: typeof noteSlotChars
+  tabLockState: typeof tabLockState
 }
 
 const e2eExports: E2EExports = typeof __TEST_HOOKS__ !== 'undefined' && __TEST_HOOKS__
@@ -331,6 +360,7 @@ const e2eExports: E2EExports = typeof __TEST_HOOKS__ !== 'undefined' && __TEST_H
     currentSearchMatchId,
     getFirstClosedParent,
     noteSlotChars,
+    tabLockState,
   }
   : {} as E2EExports;
 

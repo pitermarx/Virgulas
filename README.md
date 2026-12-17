@@ -113,10 +113,15 @@ Choose per device; your choice is remembered:
   record unless support removes it.
 - **File** — open or create a plain `.vmd` file on disk (File System Access API). No encryption,
   saved back automatically after you pause typing.
+- **One tab at a time** — a Local, Remote or File document may be open for editing in one tab.
+  Opening it elsewhere shows a takeover screen; **Take over here** flushes and locks the first
+  tab before the second one unlocks, so two tabs cannot overwrite each other. Memory mode is
+  not exclusive.
 
 Remote sync pulls before it pushes, merges per node, and resolves same-field conflicts with a
 side-by-side "Keep local / Keep remote" dialog instead of guessing. A document the server rejects
-for size shows its own "too large to sync" status instead of a generic sync error.
+for size shows its own "too large to sync" status instead of a generic sync error. The background
+poll runs only in the tab that holds the document, and only while the page is visible and online.
 
 Other data tools: export/import `.vmd` backups, change your encryption passphrase, and enable
 biometric unlock (fingerprint/face/device PIN) for this device.

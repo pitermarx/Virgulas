@@ -27,7 +27,7 @@ Severity and confidence labels are inside each item file; "verified" means a pro
 | [0B](#phase-0b) | Quick wins (operations and CI) | 3 | Hosted settings reviewed and mirrored in the repo; CI pinned and cheaper; basic monitoring exists. |
 | [1](#phase-1) | Safety net and baselines | 4 | Invariant tests, a real-backend suite, a production-bundle smoke job, and recorded performance, vitals and accessibility baselines. |
 | [2](#phase-2) | Make persistence and sync changeable | 0 | Done: one save-session object (`createSavePipeline`) and one serialized sync queue; the existing unit and e2e suites stayed green. |
-| [3](#phase-3) | Stop data loss and fix sync on the current model | 7 | No known silent-loss path remains; sync bugs fixed behind `syncOnce`. |
+| [3](#phase-3) | Stop data loss and fix sync on the current model | 5 | No known silent-loss path remains; sync bugs fixed behind `syncOnce`. |
 | [4](#phase-4) | Decide and measure | 3 | Decisions D1 to D8 recorded; transfer cost measured after the Phase 3 fixes. |
 | [5](#phase-5) | Sync and data model v2 | 7 | Rollback is detected, concurrent writers cannot overwrite each other, history exists, and conflicts only appear for real same-field edits. |
 | [6](#phase-6) | Security, privacy and compliance hardening | 7 | Privacy page matches behaviour; erasure is self-service; CSP tightened with reporting. |
@@ -61,7 +61,7 @@ The longest dependency chains, for planning. An arrow means "must be done before
 
 ```mermaid
 flowchart LR
-  test02["test-02 invariants"] --> syncfix["sync-03, 05, 09"]
+  test02["test-02 invariants"] --> syncfix["sync-03, 05"]
   test01["test-01 real backend"] --> sync04["sync-04 revision + CAS"]
   sync04 --> sec06["sec-06 envelope v3"]
   sec06 --> sec12["sec-12 anti-rollback"]
@@ -183,13 +183,11 @@ Items that have two halves, a quick part now and a bigger part after a decision:
 
 | # | Item | Size | Severity | Do these first | Unblocks |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [dur-01](dur-01-multi-tab-overwrites.md) — Two tabs overwrite each other's edits | M | High | — | — |
-| 2 | [sync-03](sync-03-no-backoff-on-failing-pull.md) — No backoff when a pull keeps failing | S | Medium | — | — |
-| 3 | [sync-07](sync-07-full-document-transfer-and-double-download.md) — Whole-document transfer on every sync, and a double download at startup | S | Medium | — | — |
-| 4 | [dur-04](dur-04-destructive-actions-without-safety-net.md) — Destructive actions have no safety net | S | Low | — | — |
-| 5 | [err-03](err-03-sync-errors-without-detail.md) — Sync errors carry no detail, retry action or diagnostics | M | Low | — | [roadmap-01](roadmap-01-queued-background-sync.md) |
-| 6 | [sync-05](sync-05-last-synced-at-stamped-after-upload.md) — `lastSyncedAt` is stamped after the upload, hiding edits made during it | S | Low | — | — |
-| 7 | [sync-09](sync-09-retry-and-polling-hygiene.md) — Retry and polling hygiene | S | Low | — | [scale-02](scale-02-transfer-cost-model.md) |
+| 1 | [sync-03](sync-03-no-backoff-on-failing-pull.md) — No backoff when a pull keeps failing | S | Medium | — | — |
+| 2 | [sync-07](sync-07-full-document-transfer-and-double-download.md) — Whole-document transfer on every sync, and a double download at startup | S | Medium | — | — |
+| 3 | [dur-04](dur-04-destructive-actions-without-safety-net.md) — Destructive actions have no safety net | S | Low | — | — |
+| 4 | [err-03](err-03-sync-errors-without-detail.md) — Sync errors carry no detail, retry action or diagnostics | M | Low | — | [roadmap-01](roadmap-01-queued-background-sync.md) |
+| 5 | [sync-05](sync-05-last-synced-at-stamped-after-upload.md) — `lastSyncedAt` is stamped after the upload, hiding edits made during it | S | Low | — | — |
 
 <a id="phase-4"></a>
 
@@ -201,7 +199,7 @@ Items that have two halves, a quick part now and a bigger part after a decision:
 
 | # | Item | Size | Severity | Do these first | Unblocks |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [scale-02](scale-02-transfer-cost-model.md) — Transfer cost grows with document size, devices and the poll loop | S | Medium | [sync-09](sync-09-retry-and-polling-hygiene.md) | — |
+| 1 | [scale-02](scale-02-transfer-cost-model.md) — Transfer cost grows with document size, devices and the poll loop | S | Medium | — | — |
 | 2 | [dep-02](dep-02-supabase-client-footprint.md) — The Supabase client chunk carries unused clients | M | Low | [sec-13](sec-13-hosted-auth-config-and-configurable-backends.md), [test-01](test-01-no-real-backend-e2e.md) | — |
 | 3 | [sec-07](sec-07-pbkdf2-vs-memory-hard-kdf.md) — PBKDF2 is GPU-friendly; consider a memory-hard KDF | S | Low | — | — |
 
@@ -321,7 +319,7 @@ Items that have two halves, a quick part now and a bigger part after a decision:
 | [sync-05](sync-05-last-synced-at-stamped-after-upload.md) | `lastSyncedAt` is stamped after the upload, hiding edits made during it | [3](#phase-3) | S | Low |
 | [sync-06](sync-06-disjoint-field-edits-conflict.md) | Edits to different fields of the same node conflict | [5](#phase-5) | L | Medium |
 | [sync-07](sync-07-full-document-transfer-and-double-download.md) | Whole-document transfer on every sync, and a double download at startup | [3](#phase-3) | S | Medium |
-| [sync-09](sync-09-retry-and-polling-hygiene.md) | Retry and polling hygiene | [3](#phase-3) | S | Low |
+
 
 ### Security
 
@@ -347,7 +345,7 @@ Items that have two halves, a quick part now and a bigger part after a decision:
 
 | Item | Title | Phase | Size | Severity |
 | --- | --- | --- | --- | --- |
-| [dur-01](dur-01-multi-tab-overwrites.md) | Two tabs overwrite each other's edits | [3](#phase-3) | M | High |
+
 | [dur-03](dur-03-no-versioned-backups.md) | No versioned backups or snapshots | [5](#phase-5) | L | Medium |
 | [dur-04](dur-04-destructive-actions-without-safety-net.md) | Destructive actions have no safety net | [3](#phase-3) | S | Low |
 
