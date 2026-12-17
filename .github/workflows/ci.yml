@@ -345,7 +345,7 @@ jobs:
         run: bunx supabase link --project-ref "${{ steps.project.outputs.project_ref }}"
 
       - name: Publish latest migrations
-        run: bunx supabase db push --remote --include-all
+        run: bunx supabase db push --remote --include-all --yes
 
   release:
     name: Publish Release

@@ -766,7 +766,7 @@ Workflows live in `.github/workflows/`.
 | `unit` | every push/PR | typecheck and the unit suite, once per run (the E2E shards used to repeat it) |
 | `test` | every push/PR | E2E sharded across 3 jobs, with cached Bun dependencies and Playwright browsers; uploads Playwright results artifacts and names retried tests in the job summary (fatal on `main` for assertion retries) |
 | `production-bundle` | every push/PR | builds the deploy bundle (`--no-sourcemap`, test hooks off), refuses a source map, and runs the behaviour specs that need no test seam against it; a failure blocks `deploy` |
-| `publish-db` | `main` only | `bunx supabase link --project-ref "$SUPABASE_PROJECT"` then `bunx supabase db push --remote --include-all` |
+| `publish-db` | `main` only | `bunx supabase link --project-ref "$SUPABASE_PROJECT"` then `bunx supabase db push --remote --include-all --yes` |
 | `release` | `main` only | plans the semver bump with `scripts/release-from-commits.mjs`, creates the GitHub Release, commits the version bump |
 | `validate-image` | pull requests | builds the all-in-one image and boots it with `scripts/trailbase/smoke-image.sh` |
 | `publish-image` | `main` only | builds and boots a native-arch image (`scripts/trailbase/smoke-image.sh`), then builds the all-in-one image for `linux/amd64` and `linux/arm64`, pushes `ghcr.io/<owner>/virgulas-trailbase` (`latest`, `main`, `sha-<commit>`, plus the release version), and appends the pull command to the release notes |
