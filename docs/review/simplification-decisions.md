@@ -70,19 +70,21 @@ guessed.
   completeness (a stale `sb-*` key must not survive "Delete local data"), not
   migration.
 
-## D12 — Multi-tab overwrites ([dur-01](dur-01-multi-tab-overwrites.md))
+## D12 — Multi-tab overwrites
 
 - **What:** two tabs of the same browser can silently overwrite each other's
-  local and remote edits. The roadmap plans an M-size Phase 3 fix
-  (an exclusive writer tab).
+  local and remote edits. The roadmap planned an M-size Phase 3 fix.
 - **Decision actually needed:** does the stabilization phase *include* the
   Phase 3 sync/durability fixes, or defer them behind the Phase 5 data-model
   work? Accepting the case now removes an M item; the risk is silent loss in a
   realistic scenario (leaving a tab open).
-- **Options:** A. Fix in this phase (small storage-event guard).
-  B. Accept and document as a known limitation until Phase 5.
-- **Decided (2026-11-18): fix in this phase (option A).** Silent data loss is
-  not acceptable; the guard lands behind the landed save-session object.
+- **Options:** A. Fix in this phase. B. Accept and document as a known
+  limitation until Phase 5.
+- **Decided (2026-11-18): fix in this phase (option A).** Implemented with a
+  short cross-tab write lock and per-write snapshot three-way merge
+  (`writeLock.ts`, `writeCoordinator.ts`), with per-tab Remote sync state and a
+  merge-written shared cache (`syncEngine.ts`, `persistence.ts`); see SPEC
+  MULTI-TAB EDITING.
 
 ## Checked and kept — verified as justified, no decision needed
 

@@ -31,5 +31,5 @@ Unit test: edit during a mocked slow upload, then merge against a remote edit; a
 - **Do these first:** —
 - **Unblocks:** —
 - **Its decision changes how these are built:** —
-- **Shaped by:** —
-- **Related:** [dur-01](dur-01-multi-tab-overwrites.md)
+- **Shaped by:** -
+- **Related:** -

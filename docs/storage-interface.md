@@ -527,6 +527,13 @@ With `write()` taking an `OutlineDoc`, the save edge holds **documents, not
 ciphertext**: a Remote save is just `store.write(doc)` behind the sync engine
 (Goal 2).
 
+Multi-tab Remote edits keep the cached write tee from clobbering another tab:
+`persistence.ts` builds the cached composition for reads/unlock/clear, but the
+store injected into `syncEngine` overrides `write()` to upload the server row
+only. The `vmd_data_enc` slot is a separate cache `DocStore` merge-written
+through `writeCoordinator` on each save, and before/after each serialized sync
+step (SPEC MULTI-TAB EDITING).
+
 ---
 
 ## 5. Backend matrix (existing four modes + future)
@@ -664,8 +671,13 @@ every 60s:  token = remoteStore.head()
 - The Remote save edge (`persistence.ts`) keeps the durable local copy first:
   whenever a save lands, the cache write precedes the network push, and the
   network push waits for the typing gate; the next save retries it. There is
-  no push queue — an edit is written locally on every save (the 3 s maximum
+  no push queue - an edit is written locally on every save (the 3 s maximum
   wait included), so it is never held only in memory.
+- Multi-tab Remote (SPEC MULTI-TAB EDITING): the whole sync step runs under a
+  cross-tab Web Lock; each tab compares heads and merges against its own
+  last-seen remote base snapshot (`mergeWithBase`) instead of sharing another
+  tab's clock; and the persistence cache hooks merge the shared cache into the
+  tab before sync and merge the result back after a push/pull.
 - The poll defers to active local edits.
 
 ### 6.5 Account deletion, purge, export/import

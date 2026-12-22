@@ -492,7 +492,10 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   `CorruptDocumentError`. No imports, so `storage.ts`, `outline.ts` and `docCodec.ts` can all
   share them without a cycle.
 - `merge.ts`:
-  Pure three-way merge over the outline model (local vs remote vs numeric baseline): node-level `mergeDocuments` and document-level `merge`. No store I/O.
+  Pure three-way merge over the outline model: node-level `mergeDocuments` and
+  document-level `merge` (timestamp baseline, sync), snapshot-based
+  `mergeWithBase` (per-write tab merges), and `applyConflictResolutions` for the
+  shared conflict dialog. No store I/O.
 - `storage.ts`:
   Storage seam contracts (see `docs/storage-interface.md`): `DocStore`, `StringStore`, `RawStore`, `AuthProvider`, `StoreCapabilities`, and the two-channel `StoreError` taxonomy. Contracts only — adapters import this module, never the reverse.
 - `encryptedStore.ts`:
@@ -524,13 +527,16 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   capability, busy flag, the admin form fields). Binds its own dialog focus and
   calls the lock screen's API for lock/purge; persistence owns mode and storage.
 - `persistence.ts`:
-  Persistence orchestration for Local/Remote/File/Memory modes, unlock/sign-in flows, autosave wiring, export/import. Local is `codecStore(jsonCodec, encrypted(slotRaw))`, File is `codecStore(vmdCodec, fileStore)` and Remote is `codecStore(jsonCodec, cached(encrypted(raw), encrypted(slotRaw)))` over one shared KeySession; Memory keeps no store instance (the live outline is the store, docs/storage-interface.md §4.6). `localSaveFailed` surfaces failed local/file saves (data-06); a rotated remote locks the session and prompts (sync-01) via `remoteRekeyedNotice`. Owns the session lifecycle, the store construction and the Remote save edge: every save keeps the durable local copy first, then hands the document to `syncEngine.syncOnce` when the typing gate is open. The live session is one `sessionState` value (`locked`/`memory`/`filesystem`/`local`/`remote`); `authMode` is only the mode selected for the lock screen. The debounce itself lives in `savePipeline.ts`.
+  Persistence orchestration for Local/Remote/File/Memory modes, unlock/sign-in flows, autosave wiring, export/import. Local is `codecStore(jsonCodec, encrypted(slotRaw))`, File is `codecStore(vmdCodec, fileStore)` and Remote is `codecStore(jsonCodec, cached(encrypted(raw), encrypted(slotRaw)))` over one shared KeySession, with the sync store's write overridden to upload the server row only; Memory keeps no store instance (the live outline is the store, docs/storage-interface.md §4.6). Saves for Local, File and the Remote offline cache go through `writeCoordinator` (short write lock + snapshot merge), with the coordinator base reset on unlock/mode switch; the Remote sync hooks merge the shared cache before a network step and write sync results back after it. `localSaveFailed` surfaces failed local/file/cache saves (data-06); a rotated remote locks the session and prompts (sync-01) via `remoteRekeyedNotice`. Owns the session lifecycle, the store construction and the Remote save edge: every save keeps the durable local copy first, then hands the document to `syncEngine.syncOnce` when the typing gate is open. The live session is one `sessionState` value (`locked`/`memory`/`filesystem`/`local`/`remote`); `authMode` is only the mode selected for the lock screen. The debounce itself lives in `savePipeline.ts`.
 - `syncEngine.ts`:
   The remote sync engine: the single `syncOnce` pull-before-push step, the
   injected composed DocStore, the head-token probe, the retry policy, the
-  `vmd_sync_head`/`vmd_sync_ts` clocks, the typing gate, the status and conflict
-  signals, and conflict resolution. Every caller decides *when* to sync; the
-  *how* lives here only.
+  `vmd_sync_head`/`vmd_sync_ts` slots, the typing gate, the status and conflict
+  signals, and conflict resolution. Each tab keeps its own last-seen remote
+  head and remote base snapshot (the `lastSyncedAt` timestamp merge remains the
+  fallback), the network step runs under a cross-tab Web Lock, and the
+  persistence-installed cache hooks keep the shared offline copy merged around
+  every sync. Every caller decides *when* to sync; the *how* lives here only.
 - `sync.ts`:
   Remote sync scheduling: backend resolution, the background poll (60 s, via
   `syncOnce`), and the thin `remoteSync` auth facade over the resolved backend.
@@ -558,6 +564,19 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   written explicitly at setup/rotation) is marked saved, so an unlock never
   re-encrypts and re-uploads what it just read; a legacy envelope is upgraded
   by the next normal save, as the SPEC says.
+- `writeLock.ts`:
+  The short-lived cross-tab Web Locks: one for document writes (held only
+  across a read-merge-write) and one for Remote backend sync steps. Falls
+  through when the API is unavailable instead of blocking the app.
+- `writeCoordinator.ts`:
+  The per-write merge coordinator: serializes saves per tab, takes the write
+  lock, reads the stored document and merges it against the tab's base snapshot
+  (`mergeWithBase`), writes the result, applies clean merges to the live
+  outline, and routes same-field conflicts through the shared conflict dialog
+  (re-reading if the store moved while the dialog waited). A save whose store
+  write is overtaken by typing folds the new edits onto the written result.
+  One coordinator is owned by `persistence.ts` for Local, File and the Remote
+  offline cache.
 - `tasks.ts`:
   Grouped task selectors (`groupedTasks`, panel-only) and the cheap status
   counts (`taskStats`) the always-mounted toolbar reads.

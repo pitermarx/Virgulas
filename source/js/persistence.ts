@@ -36,6 +36,7 @@ import {
 } from './quota.js'
 import inbox from './inbox.js'
 import { createSavePipeline } from './savePipeline.js'
+import { createWriteCoordinator } from './writeCoordinator.js'
 import {
   remoteSync,
   startPolling,
@@ -44,7 +45,8 @@ import {
 } from './sync.js'
 import {
   remoteRekeyed,
-  setSyncHead,
+  initRemoteTabState,
+  setRemoteSyncHooks,
   setLastSyncedAt,
   getLastSyncedAt,
   noteLocalWriteActivity,
@@ -95,11 +97,22 @@ const localDataStore = codecStore(jsonCodec, encrypted(slotRaw(store.data, noteS
 /** data-06: a failed local/file save surfaces here instead of being swallowed. */
 export const localSaveFailed = signal(false)
 
+/**
+ * Per-write merge coordination: persistent documents stay editable in every
+ * tab, and each save takes a short lock + snapshot merge before overwriting
+ * another tab's work. The base snapshot belongs to the live document the
+ * current tab session loaded or last wrote.
+ */
+const documentWrites = createWriteCoordinator()
+const localWriteStore = documentWrites.wrap(localDataStore)
+
 // File mode's document store, rebuilt whenever a handle is (re)acquired.
 let fileDataStore: DocStore | null = null
+let fileWriteStore: DocStore | null = null
 
 function setFileHandle(handle: FileSystemFileHandle | null) {
   fileDataStore = handle ? codecStore(vmdCodec, fileStore(handle)) : null
+  fileWriteStore = fileDataStore ? documentWrites.wrap(fileDataStore) : null
 }
 
 /**
@@ -119,15 +132,17 @@ function hasDocumentNodes(doc: OutlineDoc | null): doc is OutlineDoc {
  * owns saves, retries and the deferred push), torn down on lock/sign-out.
  */
 let remoteCacheStore: DocStore | null = null          // the local cache side, doc-level
+let remoteCacheHeadSeen: string | null = null        // last cache head this tab observed
 
 async function buildRemoteStore(): Promise<DocStore> {
   const { raw } = await backend()
-  // Composition (docs §5): codec over cached-over-encrypted — the crypto
+  // Composition (docs §5): codec over cached-over-encrypted - the crypto
   // decorator stays codec-blind and the slot/row bytes are unchanged.
   const primary = encrypted(raw, keySession)
   const cache = encrypted(slotRaw(store.data, noteSlotChars), keySession)
-  remoteCacheStore = codecStore(jsonCodec, cache)
-  return codecStore(jsonCodec, cached(primary, cache, {
+  const cacheDoc = codecStore(jsonCodec, cache)
+  remoteCacheStore = cacheDoc
+  const cachedString = cached(primary, cache, {
     // data-06 in Remote mode: the server row is the source of truth, so a
     // failed device-local cache write must not fail the save or read as a
     // sync error. The status toolbar reports "not saved locally" until the
@@ -136,7 +151,80 @@ async function buildRemoteStore(): Promise<DocStore> {
       localSaveFailed.value = error !== null
       if (error) console.error('[Persistence] Offline cache write failed:', error)
     }
-  }))
+  })
+  const fullStore = codecStore(jsonCodec, cachedString)
+  const primaryDoc = codecStore(jsonCodec, primary)
+  // Network sync reads through the composition (primary with cache fallback)
+  // but uploads only the server row: the shared cache is merge-written by the
+  // per-write coordinator, so an upload never clobbers another tab's cached
+  // edit while the network is slow.
+  return {
+    ...fullStore,
+    write(doc) {
+      return primaryDoc.write(doc)
+    }
+  }
+}
+
+/**
+ * Persist the live document to the shared offline cache through the per-write
+ * merge coordinator. Cache failures are reported locally (data-06) and never
+ * prevent the server push that follows.
+ */
+async function writeRemoteCache(): Promise<boolean> {
+  if (!remoteCacheStore) return false
+  try {
+    await documentWrites.write(remoteCacheStore)
+    localSaveFailed.value = false
+    remoteCacheHeadSeen = await remoteCacheStore.head?.() ?? null
+    return true
+  } catch (error) {
+    localSaveFailed.value = true
+    console.error('[Persistence] Offline cache write failed:', error)
+    return false
+  }
+}
+
+async function primeRemoteCache(doc: OutlineDoc) {
+  if (!remoteCacheStore) return
+  try {
+    await remoteCacheStore.write(doc)
+    localSaveFailed.value = false
+    remoteCacheHeadSeen = await remoteCacheStore.head?.() ?? null
+  } catch (error) {
+    remoteCacheHeadSeen = null
+    console.error('[Persistence] Offline cache priming failed:', error)
+    if (error instanceof StoreError && error.code === 'too-large') localSaveFailed.value = true
+  }
+}
+
+/**
+ * Catch this tab up with the shared cache only when something changed: either
+ * another tab wrote it (head differs) or the live edit has not reached it yet.
+ * Skipping the unchanged read avoids needless decryption and slot observations.
+ */
+async function refreshRemoteCache(): Promise<boolean> {
+  if (!remoteCacheStore) return false
+  const head = await remoteCacheStore.head?.() ?? null
+  const base = documentWrites.getBase()
+  const liveMatchesBase = !!base && documentsEquivalent(outline.snapshot(), base)
+  if (head === remoteCacheHeadSeen && liveMatchesBase) return false
+  return writeRemoteCache()
+}
+
+function installRemoteSyncHooks() {
+  // Before a poll/push the tab's document catches up with the shared cache;
+  // after a pull or push the merged result lands back in the shared cache.
+  // Both run inside the remote-sync Web Lock (syncEngine), while the cache
+  // write itself takes only the short document-write lock.
+  setRemoteSyncHooks({
+    beforeSync: async () => {
+      await refreshRemoteCache()
+    },
+    afterSync: async () => {
+      await refreshRemoteCache()
+    }
+  })
 }
 
 /**
@@ -146,27 +234,22 @@ async function buildRemoteStore(): Promise<DocStore> {
  * pushes, pulling before pushing and merging as needed. A merge already applied
  * locally is persisted again here but never pushed back.
  */
-async function saveRemoteDocument(doc: OutlineDoc) {
+async function saveRemoteDocument(_doc: OutlineDoc) {
   if (!remoteCacheStore || !getRemoteStore()) return
   const merged = skipNextRemotePush.peek()
   if (merged) skipNextRemotePush.value = false
+  await writeRemoteCache()
   if (merged || !canStartRemoteSync()) {
-    try {
-      await remoteCacheStore.write(doc)
-      localSaveFailed.value = false
-    } catch (error) {
-      localSaveFailed.value = true
-      console.error('[Persistence] Offline cache write failed:', error)
-    }
     return
   }
-  await syncOnce({ doc, attempt: createRemoteSyncAttempt() })
+  await syncOnce({ doc: outline.snapshot(), attempt: createRemoteSyncAttempt() })
 }
 
 function teardownRemoteStore() {
   // Nulls the sync module's store and the cache handle in one place.
   setRemoteStore(null)
   remoteCacheStore = null
+  remoteCacheHeadSeen = null
   setDocumentBudget(null)
 }
 
@@ -214,6 +297,7 @@ effect(() => {
  * live outside localStorage and are dropped best-effort, as in sign-out.
  */
 function wipeDeviceData() {
+  documentWrites.reset()
   inbox.clear()
   void localDataStore.clear()
   store.user.del()
@@ -263,8 +347,8 @@ const savePipeline = createSavePipeline({
   mode: () => authMode.value,
   isUnlocked: () => sessionState.value === 'local' || sessionState.value === 'remote',
   isFilesystemReady: () => sessionState.value === 'filesystem',
-  localStore: localDataStore,
-  fileStore: () => fileDataStore,
+  localStore: localWriteStore,
+  fileStore: () => fileWriteStore,
   setLocalSaveFailed: (failed) => { localSaveFailed.value = failed },
   requestDurability: () => { void requestLocalStorageDurability() },
   saveRemote: saveRemoteDocument,
@@ -324,6 +408,8 @@ function setupLocal(code: string, initialDoc?: OutlineDoc) {
   if (!adoptInitialDoc(initialDoc)) {
     outline.addChild('root', { text: '' })
   }
+  documentWrites.reset()
+  documentWrites.setBase(outline.snapshot())
   authMode.value = 'local'
   sessionState.value = 'local'
   rememberMode('local')
@@ -354,7 +440,10 @@ async function unlockLocal(code: string, initialDoc?: OutlineDoc) {
       log('Local data is unreadable, starting with a new document')
       return setupLocal(code, initialDoc)
     }
-    outline.load(jsonCodec.parse(result.text))
+    const loaded = jsonCodec.parse(result.text)
+    outline.load(loaded)
+    documentWrites.reset()
+    documentWrites.setBase(loaded)
 
     batch(() => {
       authMode.value = 'local'
@@ -435,8 +524,13 @@ async function unlockRemote({ passphrase: code, username, password, trustSession
     if (!adoptInitialDoc(initialDoc)) {
       outline.addChild('root', { text: 'Hello World' })
     }
-    const token = await remote.write(outline.snapshot())
-    if (token) setSyncHead(token)
+    const seed = outline.snapshot()
+    const token = await remote.write(seed)
+    await primeRemoteCache({ modelVersion: MODEL_VERSION, dataVersion: 0, ...seed })
+    documentWrites.reset()
+    documentWrites.setBase(seed)
+    initRemoteTabState(token, seed)
+    installRemoteSyncHooks()
     batch(() => {
       authMode.value = 'remote'
       sessionState.value = 'remote'
@@ -477,19 +571,17 @@ async function unlockRemote({ passphrase: code, username, password, trustSession
     }
   } catch { /* cache unreadable (absent, or rotated under an old salt): the primary is the truth */ }
   outline.load(docToLoad)
-  // Adopt the downloaded record's token as last-seen (docs §8), and mark the
-  // sync baseline so the next edit doesn't falsely see remote as newer.
-  if (unlockResult.headToken) setSyncHead(unlockResult.headToken)
   // Prime the offline cache with the loaded document. The two copies share
-  // the session, so the salt matches (docs §4.7). Cache-side only — no upsert
+  // the session, so the salt matches (docs §4.7). Cache-side only - no upsert
   // at unlock time. Best-effort: a failed cache write surfaces via the
   // save-failed state, not a failed unlock.
-  try {
-    await remoteCacheStore!.write({ modelVersion: MODEL_VERSION, dataVersion: 0, ...docToLoad })
-  } catch (error) {
-    console.error('[Persistence] Offline cache priming failed:', error)
-    if (error instanceof StoreError && error.code === 'too-large') localSaveFailed.value = true
-  }
+  await primeRemoteCache({ modelVersion: MODEL_VERSION, dataVersion: 0, ...docToLoad })
+  // The live document is now the cache's document (the base for per-write
+  // merges), while the tab's Remote merge base is the server record itself.
+  documentWrites.reset()
+  documentWrites.setBase(docToLoad)
+  initRemoteTabState(unlockResult.headToken ?? null, doc)
+  installRemoteSyncHooks()
   batch(() => {
     authMode.value = 'remote'
     sessionState.value = 'remote'
@@ -524,6 +616,7 @@ async function loadLockedBackgroundIntro() {
 
 async function unlockMemory() {
   setDocumentBudget(null) // no budget to show in Memory mode
+  documentWrites.reset()
   await loadIntroDocument()
 
   applyHashZoomIfPresent()
@@ -537,6 +630,7 @@ async function unlockMemory() {
 
 async function unlockFilesystem(initialDoc?: OutlineDoc) {
   setDocumentBudget(null) // File mode has no quota surface
+  documentWrites.reset()
   // Reopen the remembered handle silently, otherwise ask for a file. Handle
   // acquisition is orchestration; the bytes are the file store's job.
   if (!(await fileHandleStore.tryReopen())) {
@@ -555,6 +649,7 @@ async function unlockFilesystem(initialDoc?: OutlineDoc) {
   if (hasDocumentNodes(doc)) {
     outline.reset()
     outline.loadDocument(doc)
+    documentWrites.setBase(doc)
     applyHashZoomIfPresent()
     fileHasContent = true
   } else if (adoptInitialDoc(initialDoc)) {
@@ -568,6 +663,7 @@ async function unlockFilesystem(initialDoc?: OutlineDoc) {
     applyHashZoomIfPresent()
     // Write initial doc with one empty node to file
     await fileDataStore!.write(outline.snapshot())
+    documentWrites.setBase(outline.snapshot())
     fileHasContent = true
   }
 
@@ -606,13 +702,15 @@ async function moveToFilesystem(): Promise<boolean> {
   // The document reaches the destination BEFORE the local copy is cleared:
   // a failed write aborts the move with nothing lost.
   setFileHandle(handle)
+  const movedDoc = outline.snapshot()
   try {
-    await fileDataStore!.write(outline.snapshot())
+    await fileDataStore!.write(movedDoc)
   } catch (error) {
     console.error('[Persistence] Move write failed; nothing was cleared:', error)
     setFileHandle(null)
     return false
   }
+  documentWrites.setBase(movedDoc)
   // The file holds the document now: the local copy is redundant, and the
   // clear resets the quota state (the slot observer reports zero).
   await localDataStore.clear()
@@ -844,8 +942,13 @@ export default {
     keySession.rotate(newPassphrase)
     outline.reset()
     outline.addChild('root', { text: 'Hello World' })
-    const token = await remote.write(outline.snapshot())
-    if (token) setSyncHead(token)
+    const resetDoc = outline.snapshot()
+    const token = await remote.write(resetDoc)
+    await primeRemoteCache({ modelVersion: MODEL_VERSION, dataVersion: 0, ...resetDoc })
+    documentWrites.reset()
+    documentWrites.setBase(resetDoc)
+    initRemoteTabState(token, resetDoc)
+    installRemoteSyncHooks()
     batch(() => {
       authMode.value = 'remote'
       sessionState.value = 'remote'
@@ -862,6 +965,7 @@ export default {
     await flushPendingSave()
     stopPolling()
     clearPendingSave()
+    documentWrites.reset()
     keySession.lock()
     teardownRemoteStore()
     sessionState.value = 'locked'
@@ -872,6 +976,7 @@ export default {
     // cannot silently drop the last change.
     await flushPendingSave()
     clearPendingSave()
+    documentWrites.reset()
     keySession.lock()
     teardownRemoteStore()
     // Revoke the device-local biometric seal before the app can look locked:
@@ -908,6 +1013,7 @@ export default {
     // the awaits) invalidates any save that is already past its timer.
     stopPolling()
     clearPendingSave()
+    documentWrites.reset()
     keySession.lock()
     // Same ordering as signOut: the seal must be gone before the app reports a
     // locked session, or the biometric auto-unlock resurrects the deleted one.
@@ -938,20 +1044,25 @@ export default {
     await fileHandleStore.pickNewFile()
     setFileHandle(fileHandleStore.currentHandle())
     const doc = await fileDataStore!.read()
+    documentWrites.reset()
     if (hasDocumentNodes(doc)) {
       outline.reset()
       outline.loadDocument(doc)
+      documentWrites.setBase(doc)
       savePipeline.markSaved()
       applyHashZoomIfPresent()
     } else {
       outline.reset()
-      await fileDataStore!.write(outline.snapshot())
+      const seeded = outline.snapshot()
+      await fileDataStore!.write(seeded)
+      documentWrites.setBase(seeded)
       savePipeline.markSaved()
     }
     rememberMode('filesystem')
   },
   reset() {
     clearPendingSave()
+    documentWrites.reset()
     keySession.lock()
     sessionState.value = 'locked'
     localSaveFailed.value = false
@@ -979,6 +1090,7 @@ export default {
       // new passphrase become active and the write re-encrypts (docs §6.7).
       keySession.rotate(newPassphrase)
       await localDataStore.write(doc)
+      documentWrites.setBase(doc)
       savePipeline.markSaved()
       return true
     }
@@ -994,7 +1106,18 @@ export default {
       const remote = getRemoteStore() ?? await buildRemoteStore()
       setRemoteStore(remote)
       const token = await remote.write(doc)
-      if (token) setSyncHead(token)
+      try {
+        await remoteCacheStore?.write(doc)
+        localSaveFailed.value = false
+        remoteCacheHeadSeen = await remoteCacheStore?.head?.() ?? null
+      } catch (error) {
+        remoteCacheHeadSeen = null
+        localSaveFailed.value = true
+        console.error('[Persistence] Offline cache write failed:', error)
+      }
+      documentWrites.setBase(doc)
+      initRemoteTabState(token, doc)
+      installRemoteSyncHooks()
       savePipeline.markSaved()
       setLastSyncedAt(Date.now())
     }
