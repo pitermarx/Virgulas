@@ -18,7 +18,7 @@
 
 ## Suggested fix
 
-Skip polls while `document.visibilityState === 'hidden'` or `navigator.onLine === false`, and poll immediately on `visibilitychange`/`online`. Elect one leader tab with the Web Locks API (the same lock as dur-01).
+Skip polls while `document.visibilityState === 'hidden'` or `navigator.onLine === false`, and poll immediately on `visibilitychange`/`online`. Elect one leader tab with the Web Locks API.
 
 ## Tests
 

@@ -223,6 +223,41 @@
       - Every write is debounced: changes are flushed to disk ~1 second after the last edit
       - A failed disk write is reported as the same save-failed toolbar state instead of being silently dropped
       - If the API is not supported in the current browser, the File mode button shows an error
+    + MULTI-TAB EDITING
+      Persistent documents (Local, Remote and File) can stay open and editable in more than one
+      tab of the same browser. Memory mode is per-tab and has no cross-tab document.
+      - Every save takes a short cross-tab Web Lock (never held across a network push or the
+        conflict dialog): the tab reads the stored document, merges its changes against the
+        document snapshot it last loaded or wrote, writes the result, and releases the lock
+      - The merge is a snapshot three-way merge:
+        - A field changed on only one side takes that side's value; different fields of the same
+          node change independently and merge without conflict
+        - A field changed differently on both sides is a conflict; the blocking conflict dialog
+          is shown
+        - `open` (collapse/expand) uses last-writer-wins by `lastModified`, never a conflict
+        - A node added on one side is kept
+        - A node deleted on one side while unchanged on the other is deleted; a modified copy
+          survives the other side's deletion
+        - Root node is never deleted; after merge any node whose parent is missing is dropped
+      - A clean merge is written and applied to the tab's live document (zoom is kept when the
+        zoomed node still exists)
+      - When conflicts exist, the save waits behind the blocking conflict dialog; choosing a
+        resolution re-reads and merges the stored document again (picking up edits made by
+        another tab while the dialog waited), writes the resolved document, applies it to the
+        tab, and completes the save
+      - Saves are serialized per tab; edits typed while a store write is in flight are folded
+        onto the merged result instead of being overwritten
+      - In Remote mode the shared offline cache is merge-written the same way, and only one tab
+        performs a backend sync step at a time:
+        - Each tab tracks its own last-seen remote head and remote base snapshot, so another
+          tab's sync never hides a remote change from it or becomes its merge base
+        - The server upload writes the server row only; the shared offline cache is updated
+          separately through the merge path, so a slow upload cannot overwrite another tab's
+          cached edit
+        - Before a poll or push the tab merges any newer shared cache into its live document,
+          and after a pull or push the result is merged back into the cache
+        - The background poll keeps its 60-second interval and still defers while typing or
+          while conflicts are pending
   + ENCRYPTION
     Applies to Local and Remote modes. File mode is unencrypted (plain VMD on disk).
     The passphrase is the single secret the user must know. It is never stored or transmitted.
@@ -302,15 +337,15 @@
       - If the upload fails it is retried with exponential back-off (3 retries) then abandoned until the next write
         A rejection for size (HTTP 413 or the row's size-cap check) is never retried: the same document
         cannot fit until it shrinks
-      - Merge is performed at the node level using per-node `lastModified` timestamps and a single `lastSyncedAt` timestamp
-        - Node modified only on one side since `lastSyncedAt` → that side wins, no user action needed
-        - Node modified on both sides → per-field direct value comparison:
-          - Same value → no conflict, either value is kept
-          - Different value → conflict; the user must resolve it
-          - `open` (collapse/expand) uses last-writer-wins (newer `lastModified`), never a conflict
-        - Node added on one side only → kept
-        - Node deleted on one side while unmodified on the other → deletion wins
-        - Node deleted on one side but modified on the other → the modified side wins (deletion loses)
+      - Merge is a three-way merge over node fields and presence (see MULTI-TAB EDITING)
+        In-session pulls use the tab's last-synced remote snapshot as the base; unlock-time
+        offline-cache reconciliation uses the last-synced timestamp as its baseline
+        - Field changed only on one side since the base - that side wins, no user action needed
+        - Same field changed differently on both sides - conflict; the user must resolve it
+        - `open` (collapse/expand) uses last-writer-wins (newer `lastModified`), never a conflict
+        - Node added on one side only - kept
+        - Node deleted on one side while unmodified on the other - deletion wins
+        - Node deleted on one side but modified on the other - the modified side wins (deletion loses)
         - Root node is never deleted
         - After merge, any node whose parent is missing is dropped (tree integrity)
       - When conflicts exist, a blocking modal is shown; the app cannot be used until all conflicts are resolved

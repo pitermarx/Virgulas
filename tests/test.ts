@@ -313,6 +313,12 @@ export interface MockSupabaseOptions {
     rememberedMode?: 'local' | 'remote' | null;
     /** Clear localStorage once before the app boots. */
     resetStorage?: boolean;
+    /**
+     * Share the fake server row and call logs across tabs in one browser
+     * context through localStorage. Use `resetStorage: true` on the first tab
+     * only; later tabs read the shared state and never clear app storage.
+     */
+    sharedState?: boolean;
     /** Accelerate the retry backoff. */
     retryBaseMs?: number;
 }
@@ -335,6 +341,8 @@ export async function installMockSupabase(
         });
         const now = new Date().toISOString();
         const downloaded = options.downloadData ? withStamp(options.downloadData, now) : null;
+        const sharedKey = 'virgulas-mock-supabase-shared';
+        const shared = options.sharedState === true;
         const state: any = {
             serverRecord: downloaded,
             upsertCallCount: 0,
@@ -350,7 +358,34 @@ export async function installMockSupabase(
             // A test sets this at runtime to fail the next N attempts.
             failUpsertTimes: 0
         };
-        (window as any).__mockSupabase = state;
+        const getState = () => {
+            if (!shared) return state;
+            const raw = localStorage.getItem(sharedKey);
+            if (raw) {
+                try { return JSON.parse(raw); } catch { /* rebuild below */ }
+            }
+            return state;
+        };
+        const commit = (next: any) => {
+            if (!shared) return;
+            localStorage.setItem(sharedKey, JSON.stringify(next));
+        };
+        if (shared) {
+            Object.defineProperty(window, '__mockSupabase', {
+                configurable: true,
+                get: () => new Proxy({}, {
+                    get: (_target, property) => getState()[property as string],
+                    set: (_target, property, value) => {
+                        const next = getState();
+                        next[property as string] = value;
+                        commit(next);
+                        return true;
+                    }
+                })
+            });
+        } else {
+            (window as any).__mockSupabase = state;
+        }
         if (options.retryBaseMs != null) (window as any).__retryBaseMs = options.retryBaseMs;
         if (options.speedUpPolling) {
             const nativeSetInterval = window.setInterval.bind(window);
@@ -381,53 +416,63 @@ export async function installMockSupabase(
                 eq: () => query,
                 single: async () => {
                     if (columns === 'updated_at') {
-                        state.headCalls++;
+                        const next = getState();
+                        next.headCalls++;
+                        commit(next);
                         if (options.headAdvances) {
-                            return { data: { updated_at: new Date(Date.now() + state.headCalls).toISOString() }, error: null };
+                            return { data: { updated_at: new Date(Date.now() + next.headCalls).toISOString() }, error: null };
                         }
-                        return state.serverRecord
-                            ? { data: { updated_at: state.serverRecord.updated_at }, error: null }
+                        return next.serverRecord
+                            ? { data: { updated_at: next.serverRecord.updated_at }, error: null }
                             : { data: null, error: { code: 'PGRST116' } };
                     }
-                    state.readCalls++;
-                    return state.serverRecord
-                        ? { data: state.serverRecord, error: null }
+                    const next = getState();
+                    next.readCalls++;
+                    commit(next);
+                    return next.serverRecord
+                        ? { data: next.serverRecord, error: null }
                         : { data: null, error: { code: 'PGRST116' } };
                 },
                 upsert: (payload: MockRecord) => ({
                     select: () => ({
                         single: async () => {
-                            state.upsertCallCount++;
-                            state.upserts.push({ ...payload });
-                            if (options.firstUpsertDelayMs && state.upsertCallCount === 1) {
+                            const next = getState();
+                            next.upsertCallCount++;
+                            next.upserts.push({ ...payload });
+                            commit(next);
+                            if (options.firstUpsertDelayMs && next.upsertCallCount === 1) {
                                 await new Promise<void>(resolve => setTimeout(resolve, options.firstUpsertDelayMs));
                             }
                             // The account's plan cap (the outline_plans trigger server-side):
                             // a document at or above the cap is a check_violation, like the real
                             // PostgREST shape, so the client maps it to too-large without retries.
-                            if (String(payload.data ?? '').length >= state.planCapBytes) {
+                            if (next.planCapBytes != null && String(payload.data ?? '').length >= next.planCapBytes) {
                                 return { data: null, error: { message: 'Document exceeds the account plan cap.', code: '23514', status: 400 } };
                             }
                             if (options.rejectUpsertTooLarge) {
                                 return { data: null, error: { message: 'new row violates check constraint "outlines_data_size_check"', code: '23514', status: 400 } };
                             }
-                            if (state.failUpserts || state.failUpsertTimes > 0) {
-                                if (state.failUpsertTimes > 0) state.failUpsertTimes--;
+                            if (next.failUpserts || next.failUpsertTimes > 0) {
+                                if (next.failUpsertTimes > 0) next.failUpsertTimes--;
+                                commit(next);
                                 return { data: null, error: { message: 'mock network error', code: '503' } };
                             }
-                            state.serverRecord = {
+                            next.serverRecord = {
                                 salt: payload.salt,
                                 data: payload.data,
                                 updated_at: payload.updated_at ?? new Date().toISOString()
                             };
-                            return { data: { updated_at: state.serverRecord.updated_at }, error: null };
+                            commit(next);
+                            return { data: { updated_at: next.serverRecord.updated_at }, error: null };
                         }
                     })
                 }),
                 delete: () => ({
                     eq: async (column: string, value: string) => {
-                        state.deleteCalls.push({ [column]: value });
-                        state.serverRecord = null;
+                        const next = getState();
+                        next.deleteCalls.push({ [column]: value });
+                        next.serverRecord = null;
+                        commit(next);
                         return { data: null, error: null };
                     }
                 })
@@ -454,7 +499,9 @@ export async function installMockSupabase(
             getSession: async () => ({ data: { session: session.user ? { user: session.user } : null }, error: null }),
             getUser: async () => ({ data: { user: session.user }, error: null }),
             updateUser: async (payload: Record<string, unknown>) => {
-                state.updateCalls.push(payload);
+                const next = getState();
+                next.updateCalls.push(payload);
+                commit(next);
                 return { data: { user: session.user }, error: null };
             },
             resetPasswordForEmail: async () => ({ error: null })
@@ -467,7 +514,14 @@ export async function installMockSupabase(
         });
 
         const seedKey = 'vmd-mock-supabase-seeded';
-        if (!sessionStorage.getItem(seedKey) && options.resetStorage) {
+        if (shared) {
+            if (options.resetStorage) {
+                localStorage.clear();
+                localStorage.setItem(sharedKey, JSON.stringify(state));
+            } else if (!localStorage.getItem(sharedKey)) {
+                localStorage.setItem(sharedKey, JSON.stringify(state));
+            }
+        } else if (!sessionStorage.getItem(seedKey) && options.resetStorage) {
             sessionStorage.setItem(seedKey, '1');
             localStorage.clear();
         }

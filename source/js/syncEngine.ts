@@ -17,11 +17,17 @@
 import { signal } from '@preact/signals'
 import outline from './outline.js'
 import { log, store } from './utils.js'
-import { CONFLICT_FIELDS, attachMissingChildren, documentsEquivalent, merge } from './merge.js'
+import {
+    applyConflictResolutions,
+    documentsEquivalent,
+    merge,
+    mergeWithBase
+} from './merge.js'
 import type { NodeConflict } from './merge.js'
 import { jsonCodec } from './docCodec.js'
-import type { OutlineDoc, OutlineNode } from './model.js'
+import type { OutlineDoc } from './model.js'
 import { StoreError, type DocStore } from './storage.js'
+import { withRemoteSyncLock } from './writeLock.js'
 
 export interface RemoteSyncAttempt {
     epoch: number
@@ -71,6 +77,63 @@ export const pendingConflictResolutions = signal<Map<string, 'local' | 'remote'>
  * `persistence.ts` owns the save edge and consumes it. */
 export const skipNextRemotePush = signal(false)
 
+/**
+ * A per-write merge (Local/File, or the Remote cache) can own the conflict
+ * modal instead of the remote sync engine. The write coordinator registers
+ * this while its save waits for the user's choice; the modal calls the one
+ * `resolveConflicts` entry point either way.
+ */
+let writeConflictResolver: ((mergedDoc: OutlineDoc) => Promise<void>) | null = null
+let writeConflictPartial: OutlineDoc | null = null
+
+export function setWriteConflictResolver(
+    resolver: ((mergedDoc: OutlineDoc) => Promise<void>) | null,
+    partial: OutlineDoc | null = null
+) {
+    writeConflictResolver = resolver
+    writeConflictPartial = resolver ? partial : null
+}
+
+// Per-tab Remote sync state. The public slots (`vmd_sync_head` / `vmd_sync_ts`)
+// remain for compatibility and cross-reload bookkeeping, but each tab compares
+// heads and merges against its own snapshot so another tab's sync cannot hide a
+// remote change from this tab.
+let tabSyncHead: string | null = null
+let tabRemoteBase: OutlineDoc | null = null
+
+export function initRemoteTabState(head: string | null, baseDoc: OutlineDoc | null) {
+    tabSyncHead = head
+    tabRemoteBase = baseDoc ? cloneDoc(baseDoc) : null
+    if (head) store.syncHead.set(head)
+    else store.syncHead.del()
+}
+
+export function setRemoteBaseSnapshot(doc: OutlineDoc | null) {
+    tabRemoteBase = doc ? cloneDoc(doc) : null
+}
+
+function cloneDoc(doc: OutlineDoc): OutlineDoc {
+    return {
+        ...doc,
+        nodes: doc.nodes.map(node => ({
+            ...node,
+            children: node.children ? [...node.children] : undefined
+        }))
+    }
+}
+
+/** Cache bridge hooks installed by persistence for Remote sessions. */
+export interface RemoteSyncHooks {
+    beforeSync?: () => Promise<void>
+    afterSync?: () => Promise<void>
+}
+
+let remoteSyncHooks: RemoteSyncHooks = {}
+
+export function setRemoteSyncHooks(hooks: RemoteSyncHooks) {
+    remoteSyncHooks = hooks
+}
+
 // sync-01 (docs §4.4): a pull met a remote rotated on another device. The
 // session locks and prompts for the new passphrase instead of the next local
 // push silently reverting the rotation.
@@ -90,6 +153,11 @@ let remoteStore: DocStore | null = null
 
 export function setRemoteStore(store: DocStore | null) {
     remoteStore = store
+    if (!store) {
+        tabRemoteBase = null
+        tabSyncHead = null
+        remoteSyncHooks = {}
+    }
 }
 
 export function getRemoteStore(): DocStore | null {
@@ -114,6 +182,7 @@ export function getLastSyncHead(): string | null {
 export function setSyncHead(token: string | null) {
     if (token) store.syncHead.set(token)
     else store.syncHead.del()
+    tabSyncHead = token
 }
 
 export function getLastSyncedAt() {
@@ -207,6 +276,8 @@ interface PullAndMergeResult {
      * client pull again and write it back in turn.
      */
     needsPush: boolean
+    /** The local snapshot the merge was computed from (stale-fold base). */
+    localDoc?: OutlineDoc
 }
 
 /**
@@ -229,9 +300,9 @@ async function pullAndMerge(): Promise<PullAndMergeResult> {
     }
 
     const localDoc = outline.snapshot()
-    const lastSyncedAt = getLastSyncedAt()
-    const result = merge(localDoc, remoteDoc, lastSyncedAt)
-
+    const result = tabRemoteBase
+        ? mergeWithBase(tabRemoteBase, localDoc, remoteDoc)
+        : merge(localDoc, remoteDoc, getLastSyncedAt())
     if (result.kind === 'conflict') {
         pendingConflicts.value = result.conflicts
         pendingMergedDoc.value = result.partial
@@ -242,7 +313,8 @@ async function pullAndMerge(): Promise<PullAndMergeResult> {
     return {
         clean: true,
         mergedJson: jsonCodec.serialize(result.doc),
-        needsPush: !documentsEquivalent(result.doc, remoteDoc)
+        needsPush: !documentsEquivalent(result.doc, remoteDoc),
+        localDoc
     }
 }
 
@@ -303,16 +375,37 @@ async function upload(remote: DocStore, doc: OutlineDoc): Promise<void> {
  * - `failed` — the failure was already mapped onto the sync status.
  */
 export function syncOnce(step: SyncStep): Promise<SyncOutcome> {
-    return runExclusiveRemoteSync(() => runSyncStep(step))
+    return runExclusiveRemoteSync(() => withRemoteSyncLock(async () => {
+        const outcome = await runSyncStep(step)
+        if (remoteSyncHooks.afterSync && (outcome.kind === 'pushed' || outcome.kind === 'merged')) {
+            try {
+                await remoteSyncHooks.afterSync()
+            } catch (error) {
+                log('[Sync] after-sync cache write failed:', error)
+            }
+        }
+        return outcome
+    }))
 }
 
-async function runSyncStep({ doc, attempt }: SyncStep): Promise<SyncOutcome> {
+async function runSyncStep(step: SyncStep): Promise<SyncOutcome> {
+    let { doc } = step
+    const { attempt } = step
     const remote = remoteStore
     if (!remote) return { kind: 'skipped', reason: 'no-remote' }
     // A pending merge owns the upload: never push around it.
     if (pendingConflicts.peek().length > 0) return { kind: 'conflict' }
     if (!canStartRemoteSync()) return { kind: 'skipped', reason: 'typing' }
     // The gate above covers the time half of staleness; this is the write half.
+    if (attempt.epoch !== localWriteEpoch.peek()) return { kind: 'skipped', reason: 'stale' }
+
+    // Make sure this tab's live document includes the shared offline cache
+    // before touching the network (another tab may have saved since the last
+    // sync). The hook uses the short document-write lock, never this one.
+    if (remoteSyncHooks.beforeSync) {
+        await remoteSyncHooks.beforeSync()
+        if (doc) doc = outline.snapshot()
+    }
     if (attempt.epoch !== localWriteEpoch.peek()) return { kind: 'skipped', reason: 'stale' }
 
     // Change detection is the opaque head token, compared for inequality only.
@@ -323,7 +416,7 @@ async function runSyncStep({ doc, attempt }: SyncStep): Promise<SyncOutcome> {
     } catch { /* proceed with a direct write */ }
     if (attempt.epoch !== localWriteEpoch.peek()) return { kind: 'skipped', reason: 'stale' }
 
-    const remoteChanged = !!head && head !== getLastSyncHead()
+    const remoteChanged = !!head && head !== tabSyncHead
     if (!remoteChanged && !doc) return { kind: 'unchanged' }
 
     try {
@@ -336,22 +429,25 @@ async function runSyncStep({ doc, attempt }: SyncStep): Promise<SyncOutcome> {
                 return { kind: 'conflict' }
             }
             if (result.mergedJson) {
+                const mergedDoc = jsonCodec.parse(result.mergedJson)
                 if (result.needsPush) {
                     // Check staleness BEFORE the upload: once the merged document
                     // is on the server, bailing out without applying it leaves the
                     // server holding content the local doc never adopts, and the
                     // next save overwrites the remote side's edits.
                     if (attempt.epoch !== localWriteEpoch.peek()) return { kind: 'skipped', reason: 'stale' }
-                    await upload(remote, jsonCodec.parse(result.mergedJson))
+                    await upload(remote, mergedDoc)
+                    setRemoteBaseSnapshot(mergedDoc)
                     // An edit that landed during the upload must survive the
-                    // apply: fold the live document into the just-uploaded merge
-                    // result instead of clobbering it. The live edit is newer
-                    // than both merge inputs, so the fold is clean unless the
-                    // same node was edited on both sides — which opens the
-                    // conflict flow like any pull does.
+                    // apply: fold the live document onto the just-uploaded merge
+                    // result instead of clobbering it. With the merged doc as the
+                    // shared base, this merges either side's changes cleanly and
+                    // opens the conflict flow only when the same field clashes.
                     if (attempt.epoch !== localWriteEpoch.peek()) {
                         const liveDoc = outline.snapshot()
-                        const refolded = merge(liveDoc, jsonCodec.parse(result.mergedJson), getLastSyncedAt())
+                        const refolded = result.localDoc
+                            ? mergeWithBase(result.localDoc, liveDoc, mergedDoc)
+                            : merge(liveDoc, mergedDoc, getLastSyncedAt())
                         if (refolded.kind === 'conflict') {
                             pendingConflicts.value = refolded.conflicts
                             pendingMergedDoc.value = refolded.partial
@@ -370,6 +466,7 @@ async function runSyncStep({ doc, attempt }: SyncStep): Promise<SyncOutcome> {
                     // The remote already has this content; adopt its token
                     // instead of creating an identical revision.
                     if (head) setSyncHead(head)
+                    setRemoteBaseSnapshot(mergedDoc)
                 }
                 applyMerged(result.mergedJson)
                 syncStatus.value = 'synced'
@@ -381,6 +478,7 @@ async function runSyncStep({ doc, attempt }: SyncStep): Promise<SyncOutcome> {
 
         syncStatus.value = 'syncing'
         await upload(remote, doc)
+        setRemoteBaseSnapshot(doc)
         if (attempt.epoch === localWriteEpoch.peek()) {
             setLastSyncedAt(Date.now())
             syncStatus.value = 'synced'
@@ -396,86 +494,60 @@ async function runSyncStep({ doc, attempt }: SyncStep): Promise<SyncOutcome> {
 // ── Conflict resolution ──────────────────────────────────────────────────────
 
 /**
- * Apply a chosen parent to a node inside the conflict document, keeping both
- * parents' children arrays true (data-02: a resolved move must not leave the
- * node listed under its old parent).
- */
-function reparent(nodes: OutlineNode[], node: OutlineNode, nextParentId: string | null) {
-    const previousParentId = node.parentId ?? null
-    if (previousParentId === nextParentId) return
-    const previousParent = nodes.find(candidate => candidate.id === previousParentId)
-    if (previousParent) {
-        previousParent.children = (previousParent.children ?? []).filter(id => id !== node.id)
-    }
-    const nextParent = nodes.find(candidate => candidate.id === nextParentId)
-    if (nextParent && !(nextParent.children ?? []).includes(node.id)) {
-        nextParent.children = [...(nextParent.children ?? []), node.id]
-    }
-    node.parentId = nextParentId
-}
-
-/**
- * Apply the user's conflict resolutions, upload the merged document and clear
- * the conflict state. The upload happens here, not through `syncOnce`: the
- * merged document is the decision, so it must not be merged again.
+ * Apply the user's conflict resolutions, upload the merged document (Remote
+ * sync) or hand it to a waiting per-write save, and clear the conflict state.
+ * The upload happens here, not through `syncOnce`: the merged document is the
+ * decision, so it must not be merged again.
  */
 export async function resolveConflicts(resolutions: ConflictResolution[]) {
     const doc = pendingMergedDoc.peek()
     if (!doc) return
 
-    // Build a map of chosen values per nodeId::field
-    const choiceMap = new Map<string, 'local' | 'remote'>()
-    for (const res of resolutions) {
-        choiceMap.set(`${res.nodeId}::${res.field}`, res.chosenSide)
+    const mergedObj: OutlineDoc = applyConflictResolutions(doc, pendingConflicts.peek(), resolutions)
+
+    const writeResolver = writeConflictResolver && writeConflictPartial === doc ? writeConflictResolver : null
+    if (writeResolver) {
+        // The per-write coordinator owns the store write, live apply, base
+        // update and clearing/re-publishing this conflict state.
+        await writeResolver(mergedObj)
+        return
+    }
+    if (writeConflictResolver) {
+        // The pending conflict was replaced externally (for example a Remote
+        // pull published its own partial); drop the stale write resolver.
+        setWriteConflictResolver(null)
     }
 
-    // Conflict values for lookup
-    const conflictValues = new Map()
-    for (const c of pendingConflicts.peek()) {
-        conflictValues.set(`${c.nodeId}::${c.field}`, { local: c.localValue, remote: c.remoteValue })
-    }
-
-    // Apply chosen values to the merged nodes. Every field merge can flag is
-    // applied here (CONFLICT_FIELDS), so resolving one always has an effect.
-    const updatedNodes = doc.nodes.map(node => ({ ...node, children: [...(node.children ?? [])] }))
-    for (const node of updatedNodes) {
-        for (const field of CONFLICT_FIELDS) {
-            const key = `${node.id}::${field}`
-            const side = choiceMap.get(key)
-            if (!side) continue
-            const vals = conflictValues.get(key)
-            if (!vals) continue
-            if (field === 'parentId') {
-                reparent(updatedNodes, node, vals[side] ?? null)
-            } else {
-                (node as Record<string, unknown>)[field] = vals[side]
-            }
-        }
-    }
-
-    // data-04: a `children` conflict takes one whole array, so a node only the
-    // losing side listed would be left in the document but unreachable.
-    const mergedObj: OutlineDoc = { ...doc, nodes: attachMissingChildren(updatedNodes) }
-
-    await runExclusiveRemoteSync(async () => {
-        // The conflict flow only exists inside a live Remote session.
+    await runExclusiveRemoteSync(() => withRemoteSyncLock(async () => {
+        // The remote conflict flow only exists inside a live Remote session.
         const remote = requireRemoteStore()
+        let uploaded = false
         try {
             syncStatus.value = 'syncing'
             await upload(remote, mergedObj)
+            setRemoteBaseSnapshot(mergedObj)
             setLastSyncedAt(Date.now())
             syncStatus.value = 'synced'
+            uploaded = true
         } catch (err) {
             log('[Sync] resolveConflicts push failed:', err)
             handleSyncFailure(err)
         }
-    })
 
-    // Apply the decision locally; the save it triggers must not re-upload it.
-    skipNextRemotePush.value = true
-    outline.deserialize(jsonCodec.serialize(mergedObj))
+        // Apply the decision locally; the save it triggers must not re-upload it.
+        skipNextRemotePush.value = true
+        outline.deserialize(jsonCodec.serialize(mergedObj))
 
-    pendingConflicts.value = []
-    pendingMergedDoc.value = null
-    pendingConflictResolutions.value = new Map()
+        pendingConflicts.value = []
+        pendingMergedDoc.value = null
+        pendingConflictResolutions.value = new Map()
+
+        if (uploaded && remoteSyncHooks.afterSync) {
+            try {
+                await remoteSyncHooks.afterSync()
+            } catch (error) {
+                log('[Sync] after-sync cache write failed:', error)
+            }
+        }
+    }))
 }
