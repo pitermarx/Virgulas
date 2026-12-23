@@ -563,6 +563,10 @@ Notes:
   populated, but by the adapter from the locally cached session — never
   supplied by orchestration, and no `auth.getUser()` round-trip per push
   (§4.2).
+- `outlines.data` uses `STORAGE EXTERNAL` (schemas + generated migration):
+  the column is high-entropy base64 ciphertext, so PostgreSQL's default
+  `EXTENDED` TOAST compression cannot shrink it and only burns CPU. The setting
+  keeps out-of-line storage available while skipping compression.
 - **`updated_at` is client-supplied**: the adapter stamps
   `new Date().toISOString()`, so the `head()` token inherits client-clock
   trust — not monotone across devices, forgeable by a compromised client, and

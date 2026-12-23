@@ -811,8 +811,9 @@ export default {
       try {
         user = await remoteSync.getUser()
         if (user) {
-          // Raw row probe — no decryption, no passphrase (boot has no session).
-          hasRemoteData = (await remoteSync.readRow()) !== null
+          // Existence probe only: no decryption, no passphrase. Supabase
+          // selects updated_at; TrailBase caches the listed row for unlock.
+          hasRemoteData = await remoteSync.rowExists()
         }
       } catch {
         user = null

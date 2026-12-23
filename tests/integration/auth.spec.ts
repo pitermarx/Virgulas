@@ -348,10 +348,15 @@ test.describe('Authentication', () => {
     await expect(page.getByLabel('Account password')).toHaveCount(0);
     await expect(page.getByLabel('Encryption passphrase')).toBeVisible();
 
+    // The remembered-session boot probes existence cheaply: the full row is
+    // fetched once, by the unlock, not twice at startup.
+    expect(await page.evaluate(() => (window as any).__mockSupabase.readCalls)).toBe(0);
+
     // Through the shared helper: its own fill+click raced the sheet re-rendering
     // as the session probe settled, and a swallowed click left the app locked.
     await unlockApp(page, 'remote-passphrase');
     await expect(page.locator('.node-content').first()).toContainText('From Server');
+    expect(await page.evaluate(() => (window as any).__mockSupabase.readCalls)).toBe(1);
   });
 
   test('switching valid remote session to local signs out after confirmation', async ({ page }) => {

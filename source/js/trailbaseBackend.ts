@@ -215,6 +215,46 @@ async function listOwn(config: BackendConfig): Promise<any | null> {
 }
 
 export function trailbaseRaw(config: BackendConfig): RawStore {
+    // The records API has no column projection: the boot existence probe
+    // downloads the whole record. Keep that listed record for the readRaw()
+    // that follows (boot probe -> unlock decrypt) instead of downloading it a
+    // second time. Only exists() caches: head() is the sync poller's probe and
+    // readRaw() must fetch fresh after it so a concurrent update is merged.
+    // The cache is bound to the session that listed it, so a sign-out, another
+    // account, or a refreshed token never replays the previous user's row.
+    // Writes and clears invalidate the cached row; a missing record is not
+    // cached, so a row created elsewhere before unlock is still fetched fresh.
+    let cachedRecord: any | null = null
+    let cachedSessionKey: string | null = null
+
+    function currentSessionKey(): string | null {
+        const session = readSession()
+        return session
+            ? `${session.userId}:${session.tokens.auth_token}:${session.tokens.refresh_token ?? ''}`
+            : null
+    }
+
+    async function probeExists(): Promise<boolean> {
+        const record = await listOwn(config)
+        cachedRecord = record
+        cachedSessionKey = record !== null ? currentSessionKey() : null
+        return record !== null
+    }
+
+    function takeCachedRecord(): any | null | undefined {
+        const record = cachedRecord
+        const key = cachedSessionKey
+        cachedRecord = null
+        cachedSessionKey = null
+        if (!record || !key) return undefined
+        return currentSessionKey() === key ? record : undefined
+    }
+
+    function clearCachedRecord() {
+        cachedRecord = null
+        cachedSessionKey = null
+    }
+
     return {
         capabilities: {
             durable: 'always',
@@ -225,7 +265,8 @@ export function trailbaseRaw(config: BackendConfig): RawStore {
         },
 
         async readRaw(): Promise<RawRecord | null> {
-            const record = await listOwn(config)
+            let record = takeCachedRecord()
+            if (record === undefined) record = await listOwn(config)
             if (!record) return null
             return {
                 data: record.data,
@@ -235,6 +276,7 @@ export function trailbaseRaw(config: BackendConfig): RawStore {
         },
 
         async writeRaw(record: RawRecord): Promise<string | null> {
+            clearCachedRecord()
             const session = readSession()
             if (!session) throw new StoreError('unauthenticated', 'Not signed in.')
             // Client-supplied stamp — the same documented limitation as
@@ -291,6 +333,7 @@ export function trailbaseRaw(config: BackendConfig): RawStore {
         },
 
         async clearRaw(): Promise<void> {
+            clearCachedRecord()
             const session = readSession()
             if (session?.rowId != null) {
                 const response = await authedFetch(config, `/api/records/v1/${RECORD_API}/${session.rowId}`, { method: 'DELETE' })
@@ -307,7 +350,7 @@ export function trailbaseRaw(config: BackendConfig): RawStore {
         },
 
         async exists(): Promise<boolean> {
-            return (await listOwn(config)) !== null
+            return probeExists()
         },
 
         async head(): Promise<string | null> {
