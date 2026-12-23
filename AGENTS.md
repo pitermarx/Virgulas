@@ -511,7 +511,7 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
 - `supabaseBackend.ts`:
   Supabase RawStore + AuthProvider over `@supabase/supabase-js` (dynamic import preserved, `__TEST_HOOKS__` seam): row CRUD, `updated_at` head token, cached-session uid on the write path, PGRST116/401/transport error mapping (provider messages preserved), and the auth contract (deleteUser absent by design).
 - `trailbaseBackend.ts`:
-  Pure-`fetch` RawStore + AuthProvider for TrailBase (the same-origin default): register/sign-in/reset/logout/delete, one 401 → refresh → retry, and `outlines` row CRUD.
+  Pure-`fetch` RawStore + AuthProvider for TrailBase (the same-origin default): register/sign-in/reset/logout/delete, one 401 → refresh → retry, and `outlines` row CRUD. Because the records API has no column projection, its `exists` boot probe caches the listed record for the next `readRaw()` (boot probe → unlock); `head` stays uncached so a pull re-reads fresh.
 - `cachedStore.ts`:
   The offline-cache decorator (§4.7): Remote = `codecStore(jsonCodec, cached(encrypted(raw), encrypted(slotRaw)))` — cache-first writes, network-only read fallback, exists-union, primary-only head and unlock.
 - `lockScreen.ts`:
@@ -539,7 +539,7 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   every sync. Every caller decides *when* to sync; the *how* lives here only.
 - `sync.ts`:
   Remote sync scheduling: backend resolution, the background poll (60 s, via
-  `syncOnce`), and the thin `remoteSync` auth facade over the resolved backend.
+  `syncOnce`), the cheap `rowExists` boot probe, and the thin `remoteSync` auth facade over the resolved backend.
   No client code, no row payloads, no secrets, no merge.
 - `crypto2.ts`:
   Cryptographic primitives and key derivation (Web Crypto only).

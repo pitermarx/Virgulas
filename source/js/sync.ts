@@ -103,11 +103,12 @@ export const remoteSync = {
         await (await backend()).raw.clearRaw()
     },
     /**
-     * Raw row probe for boot: no decryption, no passphrase — only ever runs
-     * for a persisted Remote mode (the startup-path rule keeps it off everyone
-     * else's boot).
+     * Boot existence probe for a remembered Remote mode: no decryption, no
+     * passphrase. Supabase answers from `updated_at` without the document;
+     * TrailBase's only probe downloads the record, so its `exists()` caches
+     * that row for the unlock read that follows.
      */
-    readRow: async () => (await backend()).raw.readRaw(),
+    rowExists: async () => (await backend()).raw.exists(),
 
     /** Eager backend resolution — the wizard's cloud path calls this so the
      * credentials form names the resolved server as soon as it renders. */

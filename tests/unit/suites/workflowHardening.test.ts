@@ -88,4 +88,17 @@ describe('Outlines table hardening', () => {
           'exactly one generated migration should carry the hardening'
       )
   })
+
+  it('ciphertext data skips TOAST compression and has a migration', () => {
+      assert(
+          /alter\s+table\s+public\.outlines\s+alter\s+column\s+data\s+set\s+storage\s+external\s*;/i.test(outlinesSchema),
+          'outlines.data must use STORAGE EXTERNAL so Postgres skips futile compression'
+      )
+      const migrationName = '20261223100921_outlines-data-storage-external.sql'
+      const migration = read(`supabase/migrations/${migrationName}`)
+      assert(
+          /alter\s+table\s+"public"\."outlines"\s+alter\s+column\s+"data"\s+set\s+storage\s+external\s*;/i.test(migration),
+          'the generated migration must carry the storage-mode change'
+      )
+  })
 })

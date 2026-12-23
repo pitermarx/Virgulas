@@ -461,6 +461,82 @@ describe('trailbaseRaw — records', () => {
       }
   })
 
+  it('an existence probe reuses its listed record for the next readRaw', async () => {
+      seedSession()
+      let listCalls = 0
+      const fetcher = fakeFetch([
+          (call) => {
+              if (!call.url.endsWith('/api/records/v1/outlines?_limit=1')) return null
+              listCalls++
+              return { status: 200, json: { records: [{ id: 7, data: 'envelope-bytes', salt: 'salt-9', updated_at: 'stamp-1' }] } }
+          }
+      ])
+      try {
+          const raw = trailbaseRaw(CONFIG)
+          assertEqual(await raw.exists(), true, 'row exists')
+          assertEqual(listCalls, 1, 'probe lists once')
+          const record = await raw.readRaw()
+          assertEqual(record?.data, 'envelope-bytes', 'the unlocked read reuses the probed row')
+          assertEqual(listCalls, 1, 'no second full-record download for the next read')
+          await raw.readRaw()
+          assertEqual(listCalls, 2, 'the cache is one-shot: a later read fetches again')
+      } finally {
+          fetcher.restore()
+          store.backendSession.del()
+      }
+  })
+
+  it('a probed row is not reused after the session changes or signs out', async () => {
+      seedSession('tok-1', 'ref-1')
+      let listCalls = 0
+      const fetcher = fakeFetch([
+          (call) => {
+              if (!call.url.endsWith('/api/records/v1/outlines?_limit=1')) return null
+              listCalls++
+              const owner = call.authHeader?.includes('tok-2') ? 'second' : 'first'
+              return { status: 200, json: { records: [{ id: 7, data: `envelope-${owner}`, salt: 'salt-9', updated_at: `stamp-${listCalls}` }] } }
+          }
+      ])
+      try {
+          const raw = trailbaseRaw(CONFIG)
+          assertEqual(await raw.exists(), true, 'first-session probe')
+          seedSession('tok-2', 'ref-2')
+          const record = await raw.readRaw()
+          assertEqual(record?.data, 'envelope-second', 'a changed session fetches its own row')
+          assertEqual(listCalls, 2, 'the cached row was not replayed across sessions')
+
+          assertEqual(await raw.exists(), true, 'second-session probe')
+          store.backendSession.del()
+          await expectStoreError(() => raw.readRaw(), 'unauthenticated', 'signed out with a probe cached')
+          assertEqual(listCalls, 3, 'no network read or cached row after sign-out')
+      } finally {
+          fetcher.restore()
+          store.backendSession.del()
+      }
+  })
+
+  it('head does not cache its probe, so a pull reads the latest row', async () => {
+      seedSession()
+      let listCalls = 0
+      const fetcher = fakeFetch([
+          (call) => {
+              if (!call.url.endsWith('/api/records/v1/outlines?_limit=1')) return null
+              listCalls++
+              return { status: 200, json: { records: [{ id: 7, data: `envelope-${listCalls}`, salt: 'salt-9', updated_at: `stamp-${listCalls}` }] } }
+          }
+      ])
+      try {
+          const raw = trailbaseRaw(CONFIG)
+          assertEqual(await raw.head!(), 'stamp-1', 'poll head probe')
+          const record = await raw.readRaw()
+          assertEqual(record?.data, 'envelope-2', 'readRaw fetches a fresh row after head')
+          assertEqual(listCalls, 2, 'head does not feed readRaw')
+      } finally {
+          fetcher.restore()
+          store.backendSession.del()
+      }
+  })
+
   it('clearRaw deletes the row; exists/head read as empty afterwards', async () => {
       seedSession()
       let deleted = false

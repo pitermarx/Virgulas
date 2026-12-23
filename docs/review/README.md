@@ -115,7 +115,7 @@ Stabilization decisions D9 to D12 (legacy migration windows, multi-tab) are deta
 | D11 | Legacy `sb-*-auth-token` adoption | A. Drop with D10, one re-login. B. Keep. | Drop now (2026-11-18) | [priv-03](priv-03-account-erasure-is-manual.md) |
 | D12 | Multi-tab overwrites | A. Fix in this phase. B. Accept until Phase 5. | A (2026-11-18) | [simplification-decisions.md](simplification-decisions.md) |
 Items that have two halves, a quick part now and a bigger part after a decision:
-- [sync-07](sync-07-full-document-transfer-and-double-download.md): drop the duplicate startup download in Phase 3; the protocol change is D2.
+- [sync-07](sync-07-full-document-transfer-and-double-download.md): duplicate startup download fixed in Phase 3 (2026-12-23); the protocol change is D2.
 - [sec-13](sec-13-hosted-auth-config-and-configurable-backends.md): hosted settings in Phase 0B; backend options are D3.
 - [dur-04](dur-04-destructive-actions-without-safety-net.md): confirmations and "download a backup first" in Phase 3; automatic snapshots wait for [dur-03](dur-03-no-versioned-backups.md).
 - [perf-05](perf-05-sw-stale-chunk-after-deploy.md): a manual precache of the chunk is a possible stopgap; the real fix is [web-04](web-04-fingerprinted-assets-and-immutable-caching.md).
