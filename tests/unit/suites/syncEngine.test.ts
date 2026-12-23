@@ -5,6 +5,7 @@ import {
     createRemoteSyncAttempt,
     getRemoteStore,
     getLastSyncHead,
+    getLastSyncedAt,
     noteLocalWriteActivity,
     pendingConflicts,
     pendingMergedDoc,
@@ -15,6 +16,7 @@ import {
     syncOnce,
     syncStatus
 } from '../../../source/js/syncEngine.js'
+import { merge } from '../../../source/js/merge.js'
 import { StoreError, type DocStore, type StoreCapabilities } from '../../../source/js/storage.js'
 import type { OutlineDoc, OutlineNode } from '../../../source/js/model.js'
 import { assert, assertEqual } from '../testing.js'
@@ -281,6 +283,63 @@ describe('syncOnce — pull-before-push', () => {
         assertEqual(written.find(n => n.id === 'b')?.text, 'Local B', 'local edit kept')
         assertEqual(outline.get('a')!.peek().text, 'Remote A', 'merged document applied locally')
         assertEqual(syncStatus.peek(), 'synced', 'status settles')
+    })
+
+    it('keeps the baseline behind an edit made during a slow upload', async () => {
+        const realNow = Date.now
+        let now = 1000
+        Date.now = () => now
+        try {
+            const local = doc([
+                node({ id: 'root', parentId: null, children: ['a', 'b'], lastModified: 0 }),
+                node({ id: 'a', text: 'A', lastModified: 0 }),
+                node({ id: 'b', text: 'Local B', lastModified: 2000 })
+            ])
+            const remote = doc([
+                node({ id: 'root', parentId: null, children: ['a', 'b'], lastModified: 0 }),
+                node({ id: 'a', text: 'Remote A', lastModified: 1500 }),
+                node({ id: 'b', text: 'B', lastModified: 0 })
+            ])
+            loadLocal(local)
+            setLastSyncedAt(1000)
+            const fake = fakeStore({
+                head: 'h2',
+                remote,
+                write: async () => {
+                    // The user types while the merged upload is in flight.
+                    now = 3500
+                    outline.updateNode('b', { text: 'During upload' })
+                    noteLocalWriteActivity()
+                    now = 4000
+                    return 'token-1'
+                }
+            })
+            setRemoteStore(fake.store)
+            setSyncHead('h1')
+            now = 3000
+
+            const outcome = await syncOnce({ doc: local, attempt: createRemoteSyncAttempt() })
+
+            assertEqual(outcome.kind, 'merged', 'the merged upload completed')
+            assertEqual(outline.get('b')!.peek().text, 'During upload', 'the edit during the upload is kept')
+            const folded = outline.snapshot()
+            assertEqual(folded.nodes.find(n => n.id === 'b')?.lastModified, 3500, 'the folded edit keeps its timestamp')
+            assertEqual(getLastSyncedAt(), 1000, 'the baseline did not advance before the folded edit was pushed')
+
+            // A remote edit lands while the folded edit is still waiting for
+            // its own push. With the old completion-time stamp, the local edit
+            // falls behind the baseline and the remote value silently wins.
+            now = 5000
+            const remoteLater = doc([
+                node({ id: 'root', parentId: null, children: ['a', 'b'], lastModified: 0 }),
+                node({ id: 'a', text: 'Remote A', lastModified: 1500 }),
+                node({ id: 'b', text: 'Remote B', lastModified: 5000 })
+            ])
+            const mergedLater = merge(folded, remoteLater, getLastSyncedAt())
+            assertEqual(mergedLater.kind, 'conflict', 'the folded edit is still unsynced, so the remote edit conflicts')
+        } finally {
+            Date.now = realNow
+        }
     })
 
     it('stops at a conflict and leaves the upload to the conflict flow', async () => {

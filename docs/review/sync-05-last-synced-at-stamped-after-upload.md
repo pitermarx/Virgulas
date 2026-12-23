@@ -3,25 +3,27 @@
 - **Severity:** Low
 - **Confidence:** code-read
 - **Spec impact:** none
-- **Status:** mostly fixed. The deferred-push path is gone, and the normal upload path stamps `lastSyncedAt` only when the write epoch still matches, so an edit during the upload is not hidden. Remaining: the refold branch in `syncEngine.ts` stamps `Date.now()` after the upload (line 364); a remote edit that lands between that stamp and the folded push can still win for the same node.
+- **Status:** fixed (2026-12-23). The normal upload path stamps `lastSyncedAt` only when the write epoch still matches, and the refold branch now leaves the baseline unchanged until the folded local edit's own triggered save uploads it. A remote edit arriving before that push now conflicts with the unsynced local edit instead of silently winning the node. Server-assigned ordering remains open in sync-04 / D1.
 
 ## Description
 
-The normal path now checks the write epoch before stamping, so an edit made during the upload keeps the old baseline and is not hidden. The remaining hole is the refold branch: it stamps completion time after uploading the merge result and before the folded local document is pushed. A remote edit that lands in that window is newer than the baseline and can win the same node.
+`lastSyncedAt` is the numeric merge baseline: a node changed after it is treated as unsynced local work. If the baseline advances before an edit reaches the server, a later remote edit looks newer and wins the same node.
+
+The deferred-push path was removed earlier, and the normal push path only stamps the baseline when no local edit happened during the upload. The last hole was the refold branch: after uploading a merged document while a user edit arrived, it stamped `Date.now()` before the deserialize-triggered save pushed the folded local edit. The refold branch now keeps the pre-upload baseline; the follow-up save stamps only after its own successful push.
 
 ## Evidence
 
 - [source/js/persistence.ts](../../source/js/persistence.ts) (the Remote save edge)
-- [source/js/syncEngine.ts](../../source/js/syncEngine.ts) (`syncOnce`)
-- [source/js/sync.ts](../../source/js/sync.ts) (`resolveConflicts`)
+- [source/js/syncEngine.ts](../../source/js/syncEngine.ts) (`runSyncStep` refold branch)
+- [tests/unit/suites/syncEngine.test.ts](../../tests/unit/suites/syncEngine.test.ts) (slow-upload regression)
 
 ## Suggested fix
 
-In the refold branch, keep the pre-upload baseline (or record the uploaded snapshot time) so the folded local edit stays newer than the baseline. Let the triggered save stamp after its own successful push. Combine with the server `updated_at` from sync-04.
+Done for the current model: keep the pre-upload baseline in the refold branch and let the triggered save stamp `lastSyncedAt` after its own successful push. Server-managed `updated_at` and compare-and-swap belong to sync-04.
 
 ## Tests
 
-Unit test: edit during a mocked slow upload, then merge against a remote edit; assert the local edit survives or conflicts.
+Unit regression in `tests/unit/suites/syncEngine.test.ts`: an edit during a mocked slow upload is folded locally, the baseline stays old, and a later remote edit against the same node conflicts instead of silently overwriting it.
 
 <!-- roadmap -->
 ## Roadmap position

@@ -660,6 +660,11 @@ every 60s:  token = remoteStore.head()
 - `head()` compares an opaque token for change detection only. The numeric
   merge `baseline` (epoch ms, the `vmd_sync_ts` slot) is a second,
   orchestration-owned clock and stays numeric — two clocks, two slots (§8).
+- The baseline advances only after an upload that includes every local edit
+  up to that point. A normal push stamps after success only while the write
+  epoch still matches; when an edit arrives during a merged upload, the refold
+  branch leaves the baseline alone and the deserialize-triggered save stamps
+  after its own successful push (sync-05).
 - `write()` returning the new head token is what prevents the self-push
   ping-pong: the poller adopts the token its own write produced, so it never
   re-pulls its own update.
