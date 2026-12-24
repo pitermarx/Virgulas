@@ -457,7 +457,10 @@ async function runSyncStep(step: SyncStep): Promise<SyncOutcome> {
                         // Not applyMerged: the folded document still owes the
                         // server the live edit, so the deserialize-triggered
                         // save must push it (applyMerged would skip that push).
-                        setLastSyncedAt(Date.now())
+                        // Leave the baseline untouched for now: advancing it
+                        // here would mark the folded edit as already synced
+                        // before that save uploads it (sync-05). The save
+                        // stamps lastSyncedAt after its own successful push.
                         outline.deserialize(jsonCodec.serialize(refolded.doc))
                         syncStatus.value = 'synced'
                         return { kind: 'merged', pushed: true }
