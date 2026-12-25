@@ -538,9 +538,14 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   persistence-installed cache hooks keep the shared offline copy merged around
   every sync. Every caller decides *when* to sync; the *how* lives here only.
 - `sync.ts`:
-  Remote sync scheduling: backend resolution, the background poll (60 s, via
-  `syncOnce`), the cheap `rowExists` boot probe, and the thin `remoteSync` auth facade over the resolved backend.
-  No client code, no row payloads, no secrets, no merge.
+  Remote sync scheduling: backend resolution, the
+  background poll delegation to `polling.ts`, the cheap `rowExists` boot probe,
+  and the thin `remoteSync` auth facade over the resolved backend. No client
+  code, no row payloads, no secrets, no merge.
+- `polling.ts`:
+  The background poll lifecycle: visible/online eligibility, immediate catch-up
+  poll when visible or online again, event-listener and timer cleanup, and one
+  cross-tab poll leader held through the Web Locks API.
 - `crypto2.ts`:
   Cryptographic primitives and key derivation (Web Crypto only).
 - `markdown.ts`:
@@ -565,9 +570,10 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   re-encrypts and re-uploads what it just read; a legacy envelope is upgraded
   by the next normal save, as the SPEC says.
 - `writeLock.ts`:
-  The short-lived cross-tab Web Locks: one for document writes (held only
-  across a read-merge-write) and one for Remote backend sync steps. Falls
-  through when the API is unavailable instead of blocking the app.
+  Cross-tab Web Locks: short-lived locks for document writes (held only across
+  a read-merge-write) and Remote backend sync steps, plus `holdExclusiveLock`
+  for the long-lived poll leadership lock (`polling.ts`). Falls through when
+  the API is unavailable instead of blocking the app.
 - `writeCoordinator.ts`:
   The per-write merge coordinator: serializes saves per tab, takes the write
   lock, reads the stored document and merges it against the tab's base snapshot
