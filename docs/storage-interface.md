@@ -665,6 +665,11 @@ every 60s:  token = remoteStore.head()
   epoch still matches; when an edit arrives during a merged upload, the refold
   branch leaves the baseline alone and the deserialize-triggered save stamps
   after its own successful push (sync-05).
+- Polling runs only while this tab is visible and online. One eligible tab
+  holds the held Web Lock (`virgulas-remote-poll`) and owns the 60-second
+  interval; others queue behind it and take over when it hides, goes offline,
+  locks, signs out or closes. Becoming visible or online polls once immediately
+  before resuming the interval. A tab without Web Locks polls on its own.
 - `write()` returning the new head token is what prevents the self-push
   ping-pong: the poller adopts the token its own write produced, so it never
   re-pulls its own update.

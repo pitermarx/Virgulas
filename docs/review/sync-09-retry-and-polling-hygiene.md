@@ -2,27 +2,28 @@
 
 - **Severity:** Low
 - **Confidence:** code-read
-- **Spec impact:** SPEC states "3 retries with exponential back-off"; adding error classes does not contradict it
-- **Status:** partly fixed. `retryWithBackoff` in `syncEngine.ts` now retries only typed `network` and `unauthenticated` failures, so RLS, size and auth errors fail immediately. Still open: the 60 s poll runs in hidden and offline tabs, and every Remote tab polls independently.
+- **Spec impact:** updates SYNC BEHAVIOUR / MULTI-TAB EDITING poll eligibility and leader wording; retry classifier matches "3 retries with exponential back-off"
+- **Status:** fixed (2026-12-25). `retryWithBackoff` retries only typed `network` and `unauthenticated` failures. The poll now runs only in a visible, online tab, stops and releases its Web Lock while hidden/offline, polls immediately when visible or online again, and elects one visible leader tab through the Web Locks API. Without Web Locks each eligible tab polls on its own.
 
 ## Description
 
-- The retry classifier is fixed (see Status). The remaining issues are:
-- The 60 s poll keeps running in background tabs and while offline.
-- Several tabs open in Remote mode each poll and push independently.
+- Retry classifier: RLS, size, auth-rejected and malformed-request failures fail on the first attempt; only retryable network/session failures back off.
+- Poll hygiene: background tabs and offline tabs no longer make pointless requests; only one visible, online tab owns the interval and queued tabs take over automatically.
 
 ## Evidence
 
-- [source/js/persistence.ts](../../source/js/persistence.ts#L224)
-- [source/js/sync.ts](../../source/js/sync.ts#L513)
+- [source/js/syncEngine.ts](../../source/js/syncEngine.ts) (`retryWithBackoff`)
+- [source/js/polling.ts](../../source/js/polling.ts) (eligibility, leader lock, immediate catch-up)
+- [source/js/writeLock.ts](../../source/js/writeLock.ts) (`holdExclusiveLock`)
+- [source/js/sync.ts](../../source/js/sync.ts) (poll scheduler wiring)
 
 ## Suggested fix
 
-Skip polls while `document.visibilityState === 'hidden'` or `navigator.onLine === false`, and poll immediately on `visibilitychange`/`online`. Elect one leader tab with the Web Locks API.
+Done: skip polls while hidden or offline, poll immediately on `visibilitychange`/`online`, and elect one leader through `holdExclusiveLock`. Server-stamped revisions remain sync-04/D1.
 
 ## Tests
 
-A Playwright test with the page hidden asserts no poll request; a two-tab test asserts only the leader polls.
+Unit: `tests/unit/suites/polling.test.ts` (eligibility, hidden/offline gating, immediate resume, listener/timer cleanup, leader handoff, queued cancellation). Playwright: `tests/integration/sync-polling-merge.spec.ts` (hidden/offline with fake clock, two-tab single leader and takeover).
 
 <!-- roadmap -->
 ## Roadmap position

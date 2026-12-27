@@ -256,6 +256,11 @@
           cached edit
         - Before a poll or push the tab merges any newer shared cache into its live document,
           and after a pull or push the result is merged back into the cache
+        - Background polling runs only in a visible, online tab; hidden or offline tabs stop
+          polling and release leadership, and become eligible again when visible and online
+        - One visible, online tab is elected through the Web Locks API to run the poll loop;
+          other eligible tabs wait and take over when the leader hides, goes offline, locks,
+          signs out or closes (browsers without Web Locks poll per eligible tab)
         - The background poll keeps its 60-second interval and still defers while typing or
           while conflicts are pending
   + ENCRYPTION
@@ -326,7 +331,11 @@
       - Before every local write, the app checks if the remote `updated_at` is newer than `lastSyncedAt`
         If the remote is newer, the remote document is fetched and merged before the local write is pushed
         This pull-before-push strategy ensures the server always receives the most up-to-date merged state
-      - A background poll runs every 60 seconds while the app is open (in Remote mode)
+      - A background poll runs every 60 seconds while the app is open (in Remote mode),
+        but only while the tab is visible and online; one visible, online tab holds the poll
+        leadership through the Web Locks API so other tabs wait to take over
+      - When a tab becomes visible or online again, it probes once immediately before resuming
+        the 60-second interval
         Change detection compares an opaque change token against the last-seen token (vmd_sync_head);
         the token a successful write returns is adopted as last-seen, so the poll never re-pulls the device's own push
         If the remote is newer and there are no pending conflicts, the remote is fetched and merged silently

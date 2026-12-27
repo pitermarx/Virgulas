@@ -11,6 +11,7 @@ import { HOSTED_BACKEND, parseBackendConfig, StoreError, type AuthProvider, type
 import { ensureSupabaseClient, supabaseAuth, supabaseRaw } from './supabaseBackend.js'
 import { sameOriginTrailbase, trailbaseAuth, trailbaseRaw } from './trailbaseBackend.js'
 import { createRemoteSyncAttempt, syncOnce } from './syncEngine.js'
+import { createPollScheduler } from './polling.js'
 
 // ── Backend facade ───────────────────────────────────────────────────────────
 //
@@ -128,7 +129,9 @@ export const remoteSync = {
 
 // ── Background polling (docs §6.4) ───────────────────────────────────────────
 
-let _pollingInterval: ReturnType<typeof setInterval> | null = null
+const _pollScheduler = createPollScheduler(() => {
+    void syncOnce({ attempt: createRemoteSyncAttempt() })
+}, resolvePollIntervalMs)
 
 /**
  * Background poll interval. `window.__syncPollIntervalMs` is a Playwright seam:
@@ -144,17 +147,13 @@ export function resolvePollIntervalMs(): number {
 }
 
 /** The poll only decides when to look; `syncOnce` decides what a look means
- * (unchanged head, a merge, a pending conflict, or still typing). */
+ * (unchanged head, a merge, a pending conflict, or still typing). Polling runs
+ * only while this tab is visible and online; one tab holds the poll lock and
+ * the others wait to take over. */
 export function startPolling() {
-    stopPolling()
-    _pollingInterval = setInterval(() => {
-        void syncOnce({ attempt: createRemoteSyncAttempt() })
-    }, resolvePollIntervalMs())
+    _pollScheduler.start()
 }
 
 export function stopPolling() {
-    if (_pollingInterval !== null) {
-        clearInterval(_pollingInterval)
-        _pollingInterval = null
-    }
+    _pollScheduler.stop()
 }

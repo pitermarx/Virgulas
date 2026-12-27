@@ -327,7 +327,8 @@ export interface MockSupabaseOptions {
  * Installs the mocked Supabase client behind the `__TEST_HOOKS__` seam, with a
  * one-shot storage seed. Exposes live state at `window.__mockSupabase`:
  * `{ serverRecord, upsertCallCount, upserts, headCalls, readCalls,
- *    updateCalls, deleteCalls }`.
+ *    updateCalls, deleteCalls }`. `window.__mockSupabaseTabHeadCalls` counts
+ * head probes made by this page, for per-tab poll-leader assertions.
  */
 export async function installMockSupabase(
     page: import('@playwright/test').Page,
@@ -343,6 +344,11 @@ export async function installMockSupabase(
         const downloaded = options.downloadData ? withStamp(options.downloadData, now) : null;
         const sharedKey = 'virgulas-mock-supabase-shared';
         const shared = options.sharedState === true;
+        let tabHeadCalls = 0;
+        Object.defineProperty(window, '__mockSupabaseTabHeadCalls', {
+            configurable: true,
+            get: () => tabHeadCalls
+        });
         const state: any = {
             serverRecord: downloaded,
             upsertCallCount: 0,
@@ -418,6 +424,7 @@ export async function installMockSupabase(
                     if (columns === 'updated_at') {
                         const next = getState();
                         next.headCalls++;
+                        tabHeadCalls++;
                         commit(next);
                         if (options.headAdvances) {
                             return { data: { updated_at: new Date(Date.now() + next.headCalls).toISOString() }, error: null };
