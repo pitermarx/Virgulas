@@ -23,7 +23,7 @@ explains which storage modes are unavailable.
 - **One document, any device.** File mode for something you own forever, Remote mode when you want
   it on every device, with a merge flow that never silently loses an edit.
 - **No lock-in.** Documents are plain VMD text. Export a `.vmd` backup at any time; import it
-  anywhere. Virgulas is public-domain software ([Unlicense](LICENSE)).
+  anywhere after confirming the replacement. Virgulas is public-domain software ([Unlicense](LICENSE)).
 
 ## Features
 
@@ -44,7 +44,8 @@ explains which storage modes are unavailable.
   can be linked or reloaded, in every storage mode (Memory, Local, Remote, and File)
 - Delete a node (`Ctrl+Backspace`, or `Backspace` on an empty node); deleting a subtree asks first
 - `Enter` adds a sibling, or the first child when the node has visible children
-- Paste plain text, or paste a multi-line/bulleted VMD fragment to create nodes
+- Paste plain text, or paste a VMD tree fragment to insert nodes before the current node while
+  keeping the existing node (and its children) intact below
 
 ### Search
 

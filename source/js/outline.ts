@@ -456,7 +456,7 @@ function outlineFactory() {
         prevSibling: nav.prevSibling,
 
         getVMD: (id?: string) => vmd.getVMD(id || zoomId.value),
-        setVMD: vmd.setVMD,
+        insertVMD: vmd.insertVMD,
         setRootVMD: vmd.setRootVMD,
         snapshot,
         // Codec-parsed documents carry no model version; supply it before load

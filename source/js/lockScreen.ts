@@ -96,7 +96,7 @@ const isWizardFlow = (flow: LockFlow) => flow.kind === 'wizard' || flow.kind ===
 
 async function requestChangeMode() {
   if (authMode.value === 'local' && authHasLocalData.value) {
-    if (!confirm('Switching mode will clear your local encrypted data from this device. Continue?')) return;
+    if (!confirm('Switching mode will permanently delete your local encrypted data from this device. This cannot be undone. Continue?')) return;
     persistence.clearLocalData();
     authHasLocalData.value = false;
   } else if (authMode.value === 'remote' && authUser.value) {
@@ -270,7 +270,7 @@ async function submitResetLocalData() {
     unlockError.value = 'Enter a new passphrase before resetting local data.';
     return;
   }
-  const confirmed = confirm('This replaces your local encrypted data with a new empty document. Continue?');
+  const confirmed = confirm('This replaces your local encrypted data with a new empty document. This cannot be undone. Continue?');
   if (!confirmed) return;
 
   isBusy.value = true;
@@ -303,7 +303,7 @@ async function submitResetRemoteData() {
     unlockError.value = 'Enter a new passphrase before resetting remote data.';
     return;
   }
-  const confirmed = confirm('This replaces your remote encrypted data with a new empty document. Continue?');
+  const confirmed = confirm('This replaces your remote encrypted data with a new empty document. This cannot be undone. Continue?');
   if (!confirmed) return;
 
   isBusy.value = true;

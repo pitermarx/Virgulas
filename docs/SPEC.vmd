@@ -41,11 +41,15 @@
       - Focusing a node in a multi-selection collapses the selection to that node
     + PASTE
       - Pasting into a "Node" text input:
-        - Single-line content without a leading `-` or `+` bullet → native browser paste (inserts at caret)
-        - Multi-line content, or content with a leading `-`/`+` bullet → parsed as VMD structure
-          The pasted text is treated as a VMD fragment; new nodes are created as needed
+        - Content whose first non-empty line starts with a `-` or `+` bullet is parsed as a
+          VMD tree fragment
+          The pasted nodes are inserted immediately before the focused node as its siblings;
+          the focused node and its existing subtree move down unchanged
+          Nested pasted nodes are recreated under their parent
+        - Any other text - including multi-line plain text - uses native browser paste
+          (no VMD parsing or node creation)
       - Pasting into a "Description" textarea:
-        - Always plain text paste — content is inserted at caret, never parsed as VMD
+        - Always plain text paste - content is inserted at caret, never parsed as VMD
         - This applies regardless of whether the pasted text looks like bullet-formatted VMD
     + (DESKTOP ONLY) MULTI-SELECT
       - When a "Node" is focused, a multi-bullet selection can be expanded with the shortcuts `Shift+↑/↓`
@@ -501,6 +505,9 @@
   + DATA PORTABILITY
     - Options → Data offers "Export .vmd backup" and "Import .vmd" in every unlocked mode
     - Export writes the current document as plain VMD text
+    - Import asks for confirmation showing the current and imported node counts (and warns that
+      Remote imports sync to other devices) before replacing; cancelling leaves the document
+      unchanged and invalid VMD is rejected without touching it
     - Import replaces the document with the imported VMD and re-encrypts it on the next save
     - File mode is already plain VMD on disk and needs no export/import step
     - The Local size banner's "Move to File storage" writes the current document to a user-picked

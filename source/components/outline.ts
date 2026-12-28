@@ -14,6 +14,12 @@ import { searchQuery, searchResults, currentSearchMatchId, getFirstClosedParent,
 import { focus, focusId, focusType, selectedIds, requestNodeFocus, scheduleBlurClear, focusElement, focusMe } from '../js/focus.js'
 import { pendingConflicts } from '../js/syncEngine.js'
 
+/** A pasted VMD tree starts with a bullet on its first non-empty line. */
+function isVmdTreePaste(text: string): boolean {
+    const firstLine = text.split(/\r?\n/).find(line => line.trim())
+    return !!firstLine && /^\s*[-+] /.test(firstLine)
+}
+
 function openSearchWithQuery(query: string) {
     const nextQuery = String(query || '').trim()
     if (!nextQuery) return
@@ -175,16 +181,12 @@ function NodeText({ node }: any) {
         return html`<input
             ...${focusMe} type="text" onpaste=${(e: any) => {
                 const text = e.clipboardData.getData('text/plain')
-                const lines = text.split(/\r?\n/).filter((l: string) => l.trim())
-                // Single-line paste without a leading bullet marker → native paste
-                const isSingleLine = lines.length <= 1
-                const hasBullet = lines.length > 0 && /^\s*[-+]/.test(lines[0])
-                if (isSingleLine && !hasBullet) {
-                    // Allow the browser to handle it natively (insert at caret)
+                if (!isVmdTreePaste(text)) {
+                    // Plain text (single-line or multi-line) uses native paste.
                     return
                 }
                 e.preventDefault()
-                outline.setVMD(text, id)
+                outline.insertVMD(text, id)
             }}
             class="node-text-input" placeholder="Type here..." value=${rawPrefix + text}
             onBlur=${onBlur} onInput=${onInput} />`

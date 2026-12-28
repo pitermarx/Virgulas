@@ -764,109 +764,132 @@ describe("getVMD", () => {
 
 })
 
-describe("setVMD", () => {
+describe("insertVMD", () => {
 
-  it("Basic parsing creates child nodes", () => {
+  it("inserts parsed nodes before the target and moves it down", () => {
     addChild('root', { id: 'P', text: 'P' })
-    outline.setVMD("- X\n- Y\n", 'P')
+    outline.insertVMD("- X\n- Y\n", 'P')
     const children = outline.getRoot()!.children.peek()
-    assertEqual(children.length, 2, "Should have 2 children")
-    assertEqual(outline.get(children[0])!.id, 'P', "First child should keep ID")
-    assertEqual(outline.get(children[0])!.text.peek(), 'X', "First child text")
-    assertEqual(outline.get(children[1])!.text.peek(), 'Y', "Second child text")
+    assertEqual(children.length, 3, "existing node plus two inserted siblings")
+    assertEqual(outline.get(children[0])!.text.peek(), 'X', "first pasted sibling")
+    assertEqual(outline.get(children[1])!.text.peek(), 'Y', "second pasted sibling")
+    assertEqual(children[2], 'P', "existing node moved down")
+    assertEqual(outline.get('P')!.text.peek(), 'P', "existing node text preserved")
   })
 
-  it("+ bullet sets open to false", () => {
+  it("preserves the existing node's children when a tree is pasted", () => {
+    addChild('root', { id: 'P', text: 'P' })
+    addChild('P', { id: 'OLD', text: 'Old child' })
+    outline.insertVMD("+ Closed\n  - child\n", 'P')
+    const children = outline.getRoot()!.children.peek()
+    assertEqual(children.length, 2, "pasted node plus existing node")
+    const pasted = outline.get(children[0])!
+    assertEqual(pasted.text.peek(), 'Closed', "pasted node text")
+    assertEqual(pasted.open.peek(), false, "+ bullet sets open false")
+    assertEqual(pasted.children.peek().length, 1, "pasted child kept")
+    assertEqual(outline.get(pasted.children.peek()[0])!.text.peek(), 'child', "pasted child text")
+    assertEqual(children[1], 'P', "existing node moved down")
+    assertEqual(outline.get('P')!.children.peek()[0], 'OLD', "existing child preserved")
+  })
+
+  it("- bullet sets open to true on the inserted node", () => {
     addChild('root', { id: 'P' })
-    addChild('P', { id: 'DUMMY' }) // child so + renders
-    outline.setVMD("+ Closed\n  - child\n", 'P')
-    // The first bullet updates P itself (open state)
-    assertEqual(outline.get('P')!.open.peek(), false, "P should be closed after + bullet (regression: bug #4)")
+    outline.insertVMD("- Open\n", 'P')
+    const inserted = outline.get(outline.getRoot()!.children.peek()[0])!
+    assertEqual(inserted.text.peek(), 'Open')
+    assertEqual(inserted.open.peek(), true, "open node")
   })
 
-  it("- bullet sets open to true", () => {
-    addChild('root', { id: 'P', open: false })
-    outline.setVMD("- Open\n", 'P')
-    assertEqual(outline.get('P')!.open.peek(), true, "P should be open after - bullet")
-  })
-
-  it("Description lines are attached to the preceding node", () => {
+  it("attaches description lines to the inserted node", () => {
     addChild('root', { id: 'P' })
-    outline.setVMD("- A\n  some description\n", 'P')
-    const pastedNode = outline.get('P')!.peek()
+    outline.insertVMD("- A\n  some description\n", 'P')
+    const pastedNode = outline.get(outline.getRoot()!.children.peek()[0])!.peek()
     assertEqual(pastedNode.description, 'some description', "Description should be attached")
   })
 
-  it("Multi-line description is joined with newline", () => {
+  it("joins multi-line descriptions", () => {
     addChild('root', { id: 'P' })
-    outline.setVMD("- A\n  line one\n    line two\n", 'P')
-    const pastedNode = outline.get('P')!.peek()
+    outline.insertVMD("- A\n  line one\n    line two\n", 'P')
+    const pastedNode = outline.get(outline.getRoot()!.children.peek()[0])!.peek()
     assertEqual(pastedNode.description, 'line one\nline two', "Multi-line description")
   })
 
-  it("Escaped description lines starting with backtick-dash are unescaped", () => {
-    const base = addChild('root')
-    outline.setVMD("- A\n  `- not a bullet\n", base.id)
-    const pastedNode = outline.get(base.id)!.peek()
-    assertEqual(pastedNode.description, '- not a bullet', "Escaped description line")
-  })
-
-  it("Escaped description lines starting with backtick-plus are unescaped", () => {
+  it("accepts legacy backtick escapes in description lines", () => {
     addChild('root', { id: 'P' })
-    outline.setVMD("- A\n  `+ not a bullet\n", 'P')
-    const pastedNode = outline.get('P')!.peek()
-    assertEqual(pastedNode.description, '+ not a bullet', "Escaped + description line")
+    outline.insertVMD("- A\n  `- not a bullet\n  `+ also not\n", 'P')
+    const pastedNode = outline.get(outline.getRoot()!.children.peek()[0])!.peek()
+    assertEqual(pastedNode.description, '- not a bullet\n+ also not', "Escaped description lines")
   })
 
-  it("setVMD deletes existing children before parsing", () => {
-    const base = addChild('root')
-    addChild(base.id, { id: 'OLD' })
-    outline.setVMD("- New", base.id)
-    assert(outline.get('OLD')! === undefined, "Old child should be deleted")
-    const ch = outline.get(base.id)!.children.peek()
-    assertEqual(ch.length, 0, "Should have exactly 1 new child")
-    const newVmd = outline.getVMD()
-    assertEqual(newVmd, "- New\n", "New VMD should match input")
+  it("preserves markdown code fences in pasted descriptions", () => {
+    addChild('root', { id: 'P' })
+    outline.insertVMD("- A\n  ```\n  code line\n  ```\n", 'P')
+    const pastedNode = outline.get(outline.getRoot()!.children.peek()[0])!.peek()
+    assertEqual(pastedNode.description, '```\ncode line\n```', "fences untouched")
   })
 
-  it("setVMD handles nested bullet structure", () => {
-    const base = addChild('root')
-    outline.setVMD("- A\n  - B\n  - C\n- D\n", base.id)
-    const ch = outline.getRoot()!.children.peek()
-    assertEqual(ch.length, 2, "root should have 2 children")
-    const A = outline.get(ch[0])!
-    assertChildren(A.id, [outline.get(A.children.peek()[0])!.id, outline.get(A.children.peek()[1])!.id])
-    assertEqual(A.text.peek(), 'A', "A text")
+  it("handles nested bullet structure and keeps following siblings in order", () => {
+    addChild('root', { id: 'A', text: 'A' })
+    addChild('root', { id: 'P', text: 'P' })
+    addChild('root', { id: 'B', text: 'B' })
+    outline.insertVMD("- X\n  - Y\n    - Z\n- W\n", 'P')
+    const children = outline.getRoot()!.children.peek()
+    assertEqual(children.length, 5, "A, X, W, P, B")
+    assertEqual(outline.get(children[0])!.id, 'A')
+    const x = outline.get(children[1])!
+    const w = outline.get(children[2])!
+    assertEqual(x.text.peek(), 'X')
+    assertEqual(w.text.peek(), 'W')
+    assertEqual(children[3], 'P', "target moved below the pasted top-level nodes")
+    assertEqual(children[4], 'B', "following sibling stays after the target")
+    const y = outline.get(x.children.peek()[0])!
+    assertEqual(y.text.peek(), 'Y')
+    assertEqual(outline.get(y.children.peek()[0])!.text.peek(), 'Z')
   })
 
-  it("setVMD on root is a no-op", () => {
+  it("preserves checkbox and collapse metadata from the pasted tree", () => {
+    addChild('root', { id: 'P' })
+    outline.insertVMD("- [x] done\n+ [ ] pending\n", 'P')
+    const children = outline.getRoot()!.children.peek()
+    const done = outline.get(children[0])!.peek()
+    const pending = outline.get(children[1])!.peek()
+    assertEqual(done.text, 'done')
+    assertEqual(done.done, true, "done checkbox")
+    assertEqual(pending.text, 'pending')
+    assertEqual(pending.done, false, "pending checkbox")
+    assertEqual(pending.open, false, "collapsed + bullet")
+  })
+
+  it("inserting before root or a missing node is a no-op", () => {
     const versionBefore = outline.version.peek()
-    outline.setVMD("- Should not appear\n", 'root')
+    assertEqual(outline.insertVMD("- Should not appear\n", 'root'), false)
+    assertEqual(outline.insertVMD("- X\n", 'nonexistent'), false)
     assertEqual(outline.version.peek(), versionBefore, "version should not change")
     assertChildren('root', [])
   })
 
-  it("setVMD on non-existent nodeId is a no-op", () => {
-    outline.setVMD("- X\n", 'nonexistent')
-    assertChildren('root', [])
+  it("invalid VMD leaves the document unchanged", () => {
+    addChild('root', { id: 'P', text: 'P' })
+    const before = outline.getVMD('root')
+    assertEqual(outline.insertVMD("stray description\n- X\n", 'P'), false)
+    assertEqual(outline.getVMD('root'), before, "document untouched")
   })
 
-  it("VMD getVMD → setVMD round-trip", () => {
+  it("VMD getVMD → insertVMD round-trip", () => {
     buildTree()
     outline.updateNode('A', { text: 'Alfa', description: 'first node' })
     outline.updateNode('D', { text: 'Delta' })
     outline.updateNode('E', { text: 'Echo' })
     const originalVmd = outline.getVMD()
 
-    // Re-apply VMD to a fresh node and compare
     outline.reset()
     const fresh = addChild('root')
-    outline.setVMD(originalVmd, fresh.id)
+    outline.insertVMD(originalVmd, fresh.id)
     const rebuiltVmd = outline.getVMD()
-    assertEqual(rebuiltVmd, originalVmd, "Round-trip VMD should be identical")
+    assertEqual(rebuiltVmd, `${originalVmd}- \n`, "Round-trip VMD keeps pasted tree before the blank target")
   })
 
-  // ─── addChild positioning ────────────────────────────────────────────────────
+  // ─── addChild positioning ────────────────────────────────────────────────
 })
 
 describe("addChild positioning", () => {
@@ -1199,27 +1222,34 @@ describe("Navigation Edge Cases", () => {
 
 describe("VMD Parser Edge Cases", () => {
 
-  it("setVMD handles input starting with indentation", () => {
+  it("insertVMD handles input starting with indentation", () => {
     addChild('root', { id: 'P' })
     // Simulating a partial paste that might have leading spaces
     const indentedVMD = "  - Indented Node\n    - Child"
 
-    outline.setVMD(indentedVMD, 'P')
-    const children = outline.get('P')!.children.peek()
-    assert(children.length > 0, "Should successfully parse even with leading indentation")
+    outline.insertVMD(indentedVMD, 'P')
+    const rootChildren = outline.getRoot()!.children.peek()
+    assertEqual(rootChildren.length, 2, "inserted node before existing P")
+    const inserted = outline.get(rootChildren[0])!
+    assertEqual(inserted.text.peek(), 'Indented Node', "leading indentation normalized")
+    assertEqual(outline.get(inserted.children.peek()[0])!.text.peek(), 'Child', "nested child kept")
+    assertEqual(rootChildren[1], 'P', "existing node moved down")
   })
 
-  it("setVMD attaches multi-line descriptions to the correct nested node", () => {
-    addChild('root', { id: 'P' })
+  it("insertVMD attaches multi-line descriptions to the correct nested node", () => {
+    addChild('root', { id: 'P', text: 'Existing' })
     const complexVMD = "- Parent\n  - Child\n    Description for child\n    More description"
 
-    outline.setVMD(complexVMD, 'P')
-    const pNode = outline.get('P')!
-    const childId = pNode.children.peek()[0]
+    outline.insertVMD(complexVMD, 'P')
+    const rootChildren = outline.getRoot()!.children.peek()
+    const parentNode = outline.get(rootChildren[0])!
+    const childId = parentNode.children.peek()[0]
     const childNode = outline.get(childId)!
 
+    assertEqual(parentNode.text.peek(), 'Parent', "inserted parent text")
     assertEqual(childNode.text.peek(), 'Child', "Child node text")
     assertEqual(childNode.description.peek(), "Description for child\nMore description", "Nested description mapping")
+    assertEqual(outline.get('P')!.text.peek(), 'Existing', "existing node untouched")
   })
 })
 
@@ -1575,17 +1605,19 @@ describe("VMD stable IDs", () => {
     assertEqual(JSON.stringify(first), JSON.stringify(second), "IDs stable across reloads")
   })
 
-  it("setVMD derives stable IDs under the pasted parent", () => {
-    addChild('root', { id: 'P' })
-    outline.setVMD('- X\n  - X1\n- Y\n', 'P')
-    // The first bullet replaces P's text; later top-level bullets become siblings
-    // of P under root.
-    const x1Id = outline.get('P')!.children.peek()[0]
-    const yId = outline.getRoot()!.children.peek()[1]
-    assertEqual(outline.get('P')!.text.peek(), 'X', "P text updated by first bullet")
-    assertEqual(x1Id, 'v_P_0', "nested pasted child id")
-    assertEqual(outline.get(x1Id)!.text.peek(), 'X1', "nested pasted child text")
-    assertEqual(yId, 'v_root_1', "pasted sibling id under root")
-    assertEqual(outline.get(yId)!.text.peek(), 'Y', "pasted sibling text")
+  it("insertVMD creates fresh ids without overwriting the target", () => {
+    addChild('root', { id: 'P', text: 'P' })
+    outline.insertVMD('- X\n  - X1\n- Y\n', 'P')
+    const children = outline.getRoot()!.children.peek()
+    assertEqual(children.length, 3, "X, Y, then existing P")
+    assertEqual(outline.get('P')!.text.peek(), 'P', "P text untouched")
+    assertEqual(outline.get('P')!.children.peek().length, 0, "P children untouched")
+    const x = outline.get(children[0])!
+    const y = outline.get(children[1])!
+    assertEqual(x.text.peek(), 'X', "first pasted node")
+    assertEqual(y.text.peek(), 'Y', "second pasted node")
+    const x1Id = x.children.peek()[0]
+    assertEqual(outline.get(x1Id)!.text.peek(), 'X1', "nested pasted child")
+    assertEqual(outline.get(x1Id)!.parentId, x.id, "nested child parent")
   })
 })
