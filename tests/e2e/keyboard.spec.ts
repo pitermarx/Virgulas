@@ -15,10 +15,25 @@ async function dispatchPaste(page: import('@playwright/test').Page, text: string
   }, text);
 }
 
-async function rootSnapshot(page: import('@playwright/test').Page): Promise<any> {
-  return await page.evaluate(async () => {
-    const outline = (await import('/js/app.js' as string)).e2e.outline as any;
-    return outline.snapshot();
+type RenderedRow = { id: string; text: string; children: RenderedRow[] };
+
+async function renderedTree(page: import('@playwright/test').Page): Promise<RenderedRow[]> {
+  return await page.evaluate(() => {
+    type Row = { id: string; text: string; children: Row[] };
+    const readText = (content: Element): string => {
+      const input = content.querySelector(':scope > .node-body input.node-text-input') as HTMLInputElement | null;
+      if (input) return input.value;
+      return content.querySelector(':scope > .node-body .node-text-md')?.textContent?.trim() ?? '';
+    };
+    const readNode = (node: Element): Row => {
+      const content = node.querySelector(':scope > .node-content') as Element;
+      return {
+        id: content.getAttribute('data-node-id') ?? '',
+        text: readText(content),
+        children: [...node.querySelectorAll(':scope > .children > .node')].map(readNode)
+      };
+    };
+    return [...document.querySelectorAll('.outliner > .node')].map(readNode);
   });
 }
 
@@ -531,18 +546,19 @@ test.describe('Keyboard', () => {
     expect(prevented).toBe(true);
 
     await expect.poll(async () => {
-      const doc = await rootSnapshot(page);
-      const byId = new Map<string, any>(doc.nodes.map((n: any) => [n.id, n] as const));
-      const root = byId.get('root');
-      return root.children.map((id: string) => byId.get(id)?.text);
+      const tree = await renderedTree(page);
+      return tree.map(row => row.text);
     }).toEqual(['Alpha', 'Beta', 'Existing', 'Sibling']);
 
-    const doc = await rootSnapshot(page);
-    const byId = new Map<string, any>(doc.nodes.map((n: any) => [n.id, n] as const));
-    const alpha = doc.nodes.find((n: any) => n.text === 'Alpha');
-    const existing = byId.get('1');
-    expect(byId.get(alpha.children[0])?.text).toBe('Alpha Child');
-    expect(existing.children).toEqual(['1.1']);
+    const tree = await renderedTree(page);
+    expect(tree.map(row => row.children.map(child => child.text))).toEqual([
+      ['Alpha Child'],
+      [],
+      ['Existing Child'],
+      []
+    ]);
+    expect(tree[2].id).toBe('1');
+    expect(tree[2].children[0].id).toBe('1.1');
   });
 
   test('plain multi-line text paste keeps native behavior and creates no nodes', async ({ page }) => {
@@ -555,8 +571,9 @@ test.describe('Keyboard', () => {
     expect(prevented).toBe(false);
 
     await expect(page.locator('.node-content')).toHaveCount(1);
-    const doc = await rootSnapshot(page);
-    const firstChild = doc.nodes.find((n: any) => n.id === '1');
-    expect(firstChild.children ?? []).toHaveLength(0);
+    const tree = await renderedTree(page);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].id).toBe('1');
+    expect(tree[0].children).toEqual([]);
   });
 });
