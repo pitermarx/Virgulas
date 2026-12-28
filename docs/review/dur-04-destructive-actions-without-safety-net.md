@@ -2,28 +2,31 @@
 
 - **Severity:** Low
 - **Confidence:** code-read
-- **Spec impact:** SPEC says import "replaces the document"; adding a confirmation or backup is an addition, not a contradiction
+- **Spec impact:** SPEC says import "replaces the document"; confirmation and paste insertion are additions, not contradictions
+- **Status:** fixed (2026-12-28). User decision: confirm and inform instead of offering a backup flow. Import now validates the VMD before touching the document, shows current/imported node counts (and the Remote sync warning), and requires confirmation; invalid or cancelled imports leave the document unchanged. Mode-switch and reset prompts explicitly say the loss cannot be undone. Pasting a VMD tree inserts it before the focused node and moves that node (with children) down intact; plain text keeps native paste. Automatic snapshots remain `dur-03`; general undo remains `ux-02`.
 
 ## Description
 
-- **Import .vmd** replaces the whole document immediately, with no confirmation and no automatic backup. In Remote mode the replacement is then synced to every device.
-- **Switching mode** from Local with data asks for confirmation but does not offer to export first, then clears the encrypted data.
-- **Pasting multi-line text** into a node replaces its children (`setVMD` deletes them first) with no undo.
-- **Delete local data** is a single `confirm()`.
+- **Import .vmd** replaces the whole document without confirmation or backup. In Remote mode the replacement is synced to every device; invalid VMD previously reset the document before rejecting.
+- **Switching mode** from Local with data asks for confirmation but does not make clear it is permanent.
+- **Pasting a multi-line VMD tree** into an existing node replaced that node's children and overwrote its content.
+- **Delete local data** and reset actions are single confirms; the prompts now state that the loss cannot be undone.
 
 ## Evidence
 
-- [source/js/app.ts](../../source/js/app.ts#L335) (`importDoc`)
-- [source/js/app.ts](../../source/js/app.ts#L433) (`requestChangeMode`)
-- [source/js/outline.ts](../../source/js/outline.ts) (`setVMD`)
+- [source/js/options.ts](../../source/js/options.ts) (`importDoc`, `handlePurge`)
+- [source/js/persistence.ts](../../source/js/persistence.ts) (`importVmd` validation)
+- [source/js/lockScreen.ts](../../source/js/lockScreen.ts) (`requestChangeMode`, reset prompts)
+- [source/js/vmdEditor.ts](../../source/js/vmdEditor.ts) (`insertVMD`)
+- [source/components/outline.ts](../../source/components/outline.ts) (tree paste detection)
 
 ## Suggested fix
 
-Before import, mode switch and purge, offer "Download a backup first" and snapshot the current document (dur-03). Show the imported node count and ask for confirmation. For paste, keep one step of undo (ux-02).
+Done for the Phase 3 informed-consent scope: validate before import, confirm with node counts and the Remote sync warning, and keep the existing target node intact by inserting pasted trees before it. No automatic backup flow was added (the user chose consent-only); versioned snapshots wait for `dur-03`, and general undo for `ux-02`.
 
 ## Tests
 
-Playwright: import prompts for confirmation, and cancelling leaves the document unchanged.
+Unit (`outline.test.ts`): tree insertion order, existing node/subtree preservation, descriptions, nested structure, checkboxes/collapse, invalid VMD no-op. Playwright: import cancel/invalid/confirm flows (`admin.spec.ts`), tree paste moves existing node down, plain multi-line text paste stays native (`keyboard.spec.ts`).
 
 <!-- roadmap -->
 ## Roadmap position

@@ -467,10 +467,9 @@ export function merge(local: OutlineDoc, remote: OutlineDoc, baseline: number): 
 
 - Backends **choose** a codec; they never write one. Serialization is owned by
   exactly these two implementations, and the VMD parser/writer is shared:
-  `outline.getVMD()` / `outline.setRootVMD()` delegate to `docCodec.ts` (the
-  per-node `outline.setVMD` keeps its own backtick-escape editor path). All
-  future format versioning and migrations live in `docCodec.ts` and nowhere
-  else.
+  `outline.getVMD()` / `outline.setRootVMD()` delegate to `docCodec.ts`, and
+  `outline.insertVMD()` replays the shared parser for tree paste. All future
+  format versioning and migrations live in `docCodec.ts` and nowhere else.
 - Zero at-rest migration: Local/Remote keep JSON-in-envelope (the codec choice
   sits below the crypto line, so envelope bytes are unchanged); File keeps
   plain VMD.

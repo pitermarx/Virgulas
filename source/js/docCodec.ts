@@ -9,7 +9,7 @@
 //     outline.serialize() and loaded by outline.deserialize()
 //   - vmdCodec: the File-mode/export format. The VMD parser/writer is the
 //     single implementation; outline.getVMD() and outline.setRootVMD()
-//     delegate to it (outline.setVMD keeps its per-node editor escape path).
+//     delegate to it, and outline.insertVMD() replays its parsed tree for paste.
 //
 // All future format versioning and migrations live in this module and nowhere
 // else. Everything above this seam (stores, orchestration, UI) handles only
@@ -170,10 +170,8 @@ export function vmdNodeId(parentId: string, siblingIndex: number): string {
  * description line has no preceding node bullet. outline.setRootVMD() replays
  * this tree onto its zoom root, so both import paths share one parser.
  *
- * Note: outline.setVMD, the per-node editor path, parses incrementally into
- * the live subtree; both paths consume the §4.1 backslash escape (the editor
- * additionally accepts the legacy backtick form), so what writeVmd emits
- * re-parses identically through either path.
+ * Note: the legacy backtick escape is accepted alongside the §4.1 backslash
+ * escape, so both old pasted notes and writer output parse the same way.
  */
 export function parseVmdTree(text: string): OutlineDoc {
     const root: OutlineNode = { id: 'root', children: [] }
@@ -218,7 +216,8 @@ export function parseVmdTree(text: string): OutlineDoc {
 
         const lastNode = stack[stack.length - 1].node
         let trimmed = line.trim()
-        if (trimmed.startsWith('\\-') || trimmed.startsWith('\\+') || trimmed.startsWith('\\\\')) {
+        if (trimmed.startsWith('\\-') || trimmed.startsWith('\\+') || trimmed.startsWith('\\\\')
+            || trimmed.startsWith('`-') || trimmed.startsWith('`+')) {
             // remove the escape character so description lines can look like bullets
             trimmed = trimmed.substring(1)
         }

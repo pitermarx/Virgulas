@@ -6,11 +6,11 @@
 
 ## Description
 
-Deleting a node without children has no confirmation and no way back; nodes with children get a `confirm()` only. Pasting multi-line text into a node replaces its children. Moves, outdents (which re-parent the following siblings) and task toggles are not reversible. With no version history either (dur-03), one mistaken keystroke can lose work permanently.
+Deleting a node without children has no confirmation and no way back; nodes with children get a `confirm()` only. Tree paste now inserts new nodes instead of replacing an existing node's children, but edits still have no undo. Moves, outdents (which re-parent the following siblings) and task toggles are not reversible. With no version history either (dur-03), one mistaken keystroke can lose work permanently.
 
 ## Evidence
 
-- [source/js/outline.ts](../../source/js/outline.ts) (`deleteNode`, `setVMD`, `outdent`)
+- [source/js/outline.ts](../../source/js/outline.ts) (`deleteNode`, `insertVMD`, `outdent`)
 - [docs/SPEC.vmd](../SPEC.vmd) (ROADMAP)
 
 ## Suggested fix

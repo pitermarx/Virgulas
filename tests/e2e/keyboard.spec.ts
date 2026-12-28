@@ -1,6 +1,27 @@
 import { test, expect, parentViaDom } from '../test';
 import { setupDoc } from '../test';
 
+async function dispatchPaste(page: import('@playwright/test').Page, text: string): Promise<boolean> {
+  return await page.evaluate((text) => {
+    const inp = document.querySelector('input.node-text-input') as HTMLInputElement | null;
+    if (!inp) return false;
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: { getData: (type: string) => type === 'text/plain' ? text : '' },
+      configurable: true
+    });
+    inp.dispatchEvent(event);
+    return event.defaultPrevented;
+  }, text);
+}
+
+async function rootSnapshot(page: import('@playwright/test').Page): Promise<any> {
+  return await page.evaluate(async () => {
+    const outline = (await import('/js/app.js' as string)).e2e.outline as any;
+    return outline.snapshot();
+  });
+}
+
 test.describe('Keyboard', () => {
   test.beforeEach(async ({ page }) => {
     await setupDoc(page, {
@@ -484,19 +505,58 @@ test.describe('Keyboard', () => {
     const input = node.locator('input');
     await expect(input).toBeFocused();
 
-    await page.evaluate(() => {
-      const inp = document.querySelector('input.node-text-input') as HTMLInputElement;
-      if (!inp) return;
-      const event = new Event('paste', { bubbles: true, cancelable: true });
-      Object.defineProperty(event, 'clipboardData', {
-        value: { getData: (type: string) => type === 'text/plain' ? '- alpha\n- beta\n- gamma' : '' },
-        configurable: true
-      });
-      inp.dispatchEvent(event);
-    });
+    const prevented = await dispatchPaste(page, '- alpha\n- beta\n- gamma');
+    expect(prevented).toBe(true);
 
     // Three bullet lines should result in at least 1 node (the original) plus siblings/children
     const count = await page.locator('.node-content').count();
     expect(count).toBeGreaterThanOrEqual(2);
+  });
+
+  test('pasting a VMD tree inserts it before the existing node and moves that node down', async ({ page }) => {
+    await setupDoc(page, {
+      id: 'root',
+      text: 'Root',
+      children: [
+        { id: '1', text: 'Existing', children: [{ id: '1.1', text: 'Existing Child', children: [] }] },
+        { id: '2', text: 'Sibling', children: [] }
+      ]
+    });
+    const node = page.locator('[data-node-id="1"]');
+    await node.locator('.node-text-md').click();
+    const input = node.locator('input');
+    await expect(input).toBeFocused();
+
+    const prevented = await dispatchPaste(page, '- Alpha\n  - Alpha Child\n- Beta\n');
+    expect(prevented).toBe(true);
+
+    await expect.poll(async () => {
+      const doc = await rootSnapshot(page);
+      const byId = new Map<string, any>(doc.nodes.map((n: any) => [n.id, n] as const));
+      const root = byId.get('root');
+      return root.children.map((id: string) => byId.get(id)?.text);
+    }).toEqual(['Alpha', 'Beta', 'Existing', 'Sibling']);
+
+    const doc = await rootSnapshot(page);
+    const byId = new Map<string, any>(doc.nodes.map((n: any) => [n.id, n] as const));
+    const alpha = doc.nodes.find((n: any) => n.text === 'Alpha');
+    const existing = byId.get('1');
+    expect(byId.get(alpha.children[0])?.text).toBe('Alpha Child');
+    expect(existing.children).toEqual(['1.1']);
+  });
+
+  test('plain multi-line text paste keeps native behavior and creates no nodes', async ({ page }) => {
+    const node = page.locator('.node-content').nth(0);
+    await node.click();
+    const input = node.locator('input');
+    await expect(input).toBeFocused();
+
+    const prevented = await dispatchPaste(page, 'first line\nsecond line');
+    expect(prevented).toBe(false);
+
+    await expect(page.locator('.node-content')).toHaveCount(1);
+    const doc = await rootSnapshot(page);
+    const firstChild = doc.nodes.find((n: any) => n.id === '1');
+    expect(firstChild.children ?? []).toHaveLength(0);
   });
 });

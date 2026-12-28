@@ -101,7 +101,7 @@ test.describe('Admin / Options modal', () => {
     await expect(page.getByText('Exported .vmd backup.')).toBeVisible();
   });
 
-  test('imports a .vmd file and replaces the document', async ({ page }) => {
+  test('imports a .vmd file after confirmation and replaces the document', async ({ page }) => {
     await setupDoc(page, {
       id: 'root',
       text: 'Root',
@@ -109,6 +109,12 @@ test.describe('Admin / Options modal', () => {
     });
     await openOptions(page);
 
+    page.once('dialog', (dialog) => {
+      expect(dialog.message()).toContain('current document (1 node)');
+      expect(dialog.message()).toContain('imported document (2 nodes)');
+      expect(dialog.message()).toContain('This cannot be undone.');
+      dialog.accept();
+    });
     await page.locator('.admin-file-btn input[type="file"]').setInputFiles({
       name: 'backup.vmd',
       mimeType: 'text/plain',
@@ -120,6 +126,49 @@ test.describe('Admin / Options modal', () => {
 
     await expect(page.locator('.node-content').first()).toContainText('Imported A');
     await expect(page.locator('.node-content').nth(1)).toContainText('Imported B');
+  });
+
+  test('cancelling import confirmation leaves the document unchanged', async ({ page }) => {
+    await setupDoc(page, {
+      id: 'root',
+      text: 'Root',
+      children: [{ id: '1', text: 'Keep this document', children: [] }]
+    });
+    await openOptions(page);
+
+    page.once('dialog', (dialog) => {
+      expect(dialog.message()).toContain('This replaces your current document');
+      dialog.dismiss();
+    });
+    await page.locator('.admin-file-btn input[type="file"]').setInputFiles({
+      name: 'backup.vmd',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('- Replacement\n')
+    });
+
+    await expect(page.getByText('Import cancelled.')).toBeVisible();
+    await closeOptions(page);
+    await expect(page.locator('.node-content').first()).toContainText('Keep this document');
+    await expect(page.getByText('Replacement')).toHaveCount(0);
+  });
+
+  test('invalid import leaves the document unchanged and shows the error', async ({ page }) => {
+    await setupDoc(page, {
+      id: 'root',
+      text: 'Root',
+      children: [{ id: '1', text: 'Still here', children: [] }]
+    });
+    await openOptions(page);
+
+    await page.locator('.admin-file-btn input[type="file"]').setInputFiles({
+      name: 'broken.vmd',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('description before any bullet\n')
+    });
+
+    await expect(page.getByText(/Invalid VMD/)).toBeVisible();
+    await closeOptions(page);
+    await expect(page.locator('.node-content').first()).toContainText('Still here');
   });
 
   test('changes the encryption passphrase and keeps the document decryptable', async ({ page }) => {

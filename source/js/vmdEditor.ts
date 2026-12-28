@@ -1,15 +1,15 @@
-import { parseVmdNodeLine, parseVmdTree, vmdNodeId, writeVmd } from './docCodec.js'
+import { parseVmdTree, vmdNodeId, writeVmd } from './docCodec.js'
 import type { Node, NodeInput } from './node.js'
 import type { OutlineDoc } from './model.js'
 import { log } from './utils.js'
 
-// The VMD editing surface over the live model. Two paths, two parsers:
-//   - setVMD edits one node's subtree in place, line by line, using the
-//     per-node editor parser (parseVmdNodeLine). It consumes the §4.1
-//     backslash escape (what writeVmd emits) plus the legacy backtick form.
-//   - setRootVMD replaces the zoom root's children by parsing the whole text
-//     with the codec's pure parser (parseVmdTree) first — an invalid document
-//     never touches the live tree — then replaying it through addChild.
+// The VMD editing surface over the live model:
+//   - getVMD serialises a node's subtree through the shared writer.
+//   - insertVMD inserts a pasted VMD tree before an existing node (moving that
+//     node and its subtree down) after parsing with the codec's pure parser;
+//     a plain-text paste never reaches this path.
+//   - setRootVMD replaces the zoom root's children with a whole VMD document
+//     after parsing it first, so an invalid document never touches the tree.
 //
 // Everything shared (the node map, zoom, CRUD, serialize/deserialize for the
 // revert-on-error paths, the dirty counter) is injected by outline.ts, which
@@ -46,79 +46,65 @@ export function createVmdEditor(ctx: VmdEditorContext) {
         return addChild(parentId, nodeData, previousSiblingId)
     }
 
-    function setVMD(text: string, nodeId: string) {
-        if (nodeId === rootNodeId) {
-            log('Cannot set VMD on root node, skipping')
-            return
+    /**
+     * Insert a parsed VMD tree before `beforeNodeId`, keeping that node and
+     * its subtree intact below the pasted nodes. Parsing happens first, so an
+     * invalid fragment leaves the document untouched.
+     */
+    function insertVMD(text: string, beforeNodeId: string): boolean {
+        if (beforeNodeId === rootNodeId) {
+            log('Cannot insert VMD before root node, skipping')
+            return false
         }
-        const node = map.get(nodeId)
-        if (!node) {
-            log('Node not found, cannot set VMD')
-            return
+        const target = map.get(beforeNodeId)
+        if (!target) {
+            log('Node not found, cannot insert VMD')
+            return false
         }
-        const parent = node.parentId ? map.get(node.parentId) : undefined
+        const parent = target.parentId ? map.get(target.parentId) : undefined
         if (!parent) {
-            log('Parent node not found, cannot set VMD')
-            return
+            log('Parent node not found, cannot insert VMD')
+            return false
         }
-        const stack: { node: Node; indentLevel: number }[] = [{ node: parent, indentLevel: -1 }, { node, indentLevel: 0 }];
-        const ser = serialize()
+
+        let parsedDoc: OutlineDoc
         try {
-            // delete existing children before parsing new ones
-            node.children.peek().forEach(id => deleteNode(id))
+            parsedDoc = parseVmdTree(text)
+        } catch (error) {
+            log('Error parsing VMD, document left unchanged', error)
+            return false
+        }
+        const byId = new Map(parsedDoc.nodes.map(node => [node.id, node]))
+        const parsedRoot = byId.get('root')
+        if (!parsedRoot) return false
 
-            const lines = text.split(/\r?\n/);
-            let firstLine = true
-            for (const line of lines) {
-                if (!line.trim()) continue;
-
-                // Match regular bullet points (-, +) — the marker must be
-                // followed by a space (VMD.md §4); `-foo` is a description.
-                const match = line.match(/^(\s*)([-+]) (.*)$/);
-                if (match) {
-                    const [, indentStr, bullet, rawText] = match;
-                    const parsed = parseVmdNodeLine(rawText)
-                    const nodeData = { ...parsed, open: bullet === '-' }
-
-                    // Pop stack until we find the correct parent level
-                    while (stack.length > 1 && stack[stack.length - 1].indentLevel >= indentStr.length) {
-                        if (!firstLine) stack.pop();
-                        else break
-                    }
-
-                    const lastOnStack = stack[stack.length - 1]
-                    if (lastOnStack.indentLevel === indentStr.length) {
-                        lastOnStack.node.update(nodeData)
-                    } else {
-                        const c = lastOnStack.node.children.peek()
-                        const prevSiblingId = c[c.length - 1]
-                        const lastNode = addVmdChild(lastOnStack.node.id, nodeData, c.length, prevSiblingId)
-                        stack.push({ node: lastNode!, indentLevel: indentStr.length });
-                    }
-                } else {
-                    // Handle description lines (indented content without bullets)
-                    const lastOnStack = stack[stack.length - 1].node
-                    const existingDescription = lastOnStack.description.peek()
-                    let trimmedLine = line.trim();
-                    if (trimmedLine.startsWith('\\-') || trimmedLine.startsWith('\\+') || trimmedLine.startsWith('\\\\')
-                        || trimmedLine.startsWith('`-') || trimmedLine.startsWith('`+') || trimmedLine.startsWith('``')) {
-                        // Remove the escape character so a description line can look
-                        // like a bullet without being parsed as one. The backslash
-                        // form is the format's (VMD.md §4.1) and is what writeVmd
-                        // emits; the backtick form is the editor's legacy input
-                        // escape, still accepted when typed by hand.
-                        trimmedLine = trimmedLine.substring(1)
-                    }
-                    lastOnStack.description.value = existingDescription ? `${existingDescription}\n${trimmedLine}` : trimmedLine
-                }
-                firstLine = false
+        const replay = (parentId: string, parsedParentId: string, previousStart: string | false): boolean => {
+            let previous = previousStart
+            let createdAny = false
+            const parsedParent = byId.get(parsedParentId)
+            for (const parsedChildId of parsedParent?.children ?? []) {
+                const parsedChild = byId.get(parsedChildId)
+                if (!parsedChild) continue
+                const created = addChild(parentId, {
+                    text: parsedChild.text,
+                    description: parsedChild.description,
+                    done: parsedChild.done ?? null,
+                    open: parsedChild.open ?? true
+                }, previous)
+                if (!created) continue
+                createdAny = true
+                replay(created.id, parsedChildId, false)
+                previous = created.id
             }
-            markDirty()
+            return createdAny
         }
-        catch (error) {
-            log('Error parsing VMD, reverting to previous state', error)
-            deserialize(ser)
-        }
+
+        const siblings = parent.children.peek()
+        const targetIndex = siblings.indexOf(beforeNodeId)
+        const previousSibling: string | false = targetIndex > 0 ? siblings[targetIndex - 1] : false
+        const inserted = replay(parent.id, parsedRoot.id, previousSibling)
+        if (inserted) markDirty()
+        return inserted
     }
 
     function setRootVMD(text: string) {
@@ -172,5 +158,5 @@ export function createVmdEditor(ctx: VmdEditorContext) {
         }
     }
 
-    return { getVMD, setVMD, setRootVMD }
+    return { getVMD, insertVMD, setRootVMD }
 }

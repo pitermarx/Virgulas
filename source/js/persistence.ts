@@ -1129,8 +1129,11 @@ export default {
     return outline.getVMD('root')
   },
   importVmd(vmdText: string) {
+    const trimmed = vmdText.trim()
+    // Validate before resetting: an invalid file must never clear the live document.
+    if (trimmed) vmdCodec.parse(vmdText)
     outline.reset()
-    if (vmdText && vmdText.trim()) {
+    if (trimmed) {
       outline.setRootVMD(vmdText)
     } else {
       outline.addChild('root', { text: '' })

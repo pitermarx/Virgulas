@@ -8,6 +8,8 @@
 import { effect, signal } from '@preact/signals'
 import { html } from 'htm/preact'
 import persistence from './persistence.js'
+import outline from './outline.js'
+import { parseVmdTree } from './docCodec.js'
 import { biometrics } from './biometrics.js'
 import { remoteSync } from './sync.js'
 import { store, appVersion } from './utils.js'
@@ -182,8 +184,30 @@ async function importDoc(e: any) {
   const file = e.target?.files?.[0];
   e.target.value = '';
   if (!file) return;
+  adminError.value = '';
+  adminMessage.value = '';
   try {
     const text = await file.text();
+    const trimmed = text.trim();
+    let importedNodes = 0;
+    try {
+      importedNodes = trimmed ? parseVmdTree(text).nodes.filter(node => node.id !== 'root').length : 0;
+    } catch (error) {
+      adminError.value = String((error as { message?: string } | null)?.message || 'Import failed.');
+      return;
+    }
+    const currentNodes = outline.snapshot().nodes.filter(node => node.id !== 'root').length;
+    const nodesLabel = (count: number) => `${count} node${count === 1 ? '' : 's'}`;
+    const remoteWarning = persistence.getMode() === 'remote'
+      ? ' This replacement will sync to your other devices.'
+      : '';
+    const confirmed = confirm(
+      `Import "${file.name}"? This replaces your current document (${nodesLabel(currentNodes)}) with the imported document (${nodesLabel(importedNodes)}).${remoteWarning} This cannot be undone.`
+    );
+    if (!confirmed) {
+      adminMessage.value = 'Import cancelled.';
+      return;
+    }
     persistence.importVmd(text);
     adminMessage.value = 'Imported document. It will be re-encrypted and saved.';
   } catch (error) {
