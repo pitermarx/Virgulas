@@ -334,8 +334,8 @@
       - A background poll runs every 60 seconds while the app is open (in Remote mode),
         but only while the tab is visible and online; one visible, online tab holds the poll
         leadership through the Web Locks API so other tabs wait to take over
-      - When a tab becomes visible or online again, it probes once immediately before resuming
-        the 60-second interval
+      - When the poll leader becomes visible or online again, it probes once immediately
+        before resuming the 60-second interval
         Change detection compares an opaque change token against the last-seen token (vmd_sync_head);
         the token a successful write returns is adopted as last-seen, so the poll never re-pulls the device's own push
         If the remote is newer and there are no pending conflicts, the remote is fetched and merged silently

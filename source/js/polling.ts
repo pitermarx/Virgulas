@@ -60,13 +60,25 @@ export function createPollScheduler(poll: () => void, intervalMs: () => number):
             if (immediate) pollNow()
             return
         }
-        const held = holdExclusiveLock(POLL_LOCK_NAME, () => {
-            if (!active || !pollEligible()) return
+        let declined = false
+        let held: HeldLock | null = null
+        held = holdExclusiveLock(POLL_LOCK_NAME, () => {
+            if (!active || !pollEligible()) {
+                declined = true
+                if (leadership === held) leadership = null
+                return false
+            }
             leader = true
             if (immediate) pollNow()
             stopTimer()
             timer = setInterval(pollNow, intervalMs())
+            return true
         })
+        if (declined) {
+            // Synchronous fallback invocation declined before `held` was assigned.
+            leadership = null
+            return
+        }
         leadership = held
     }
 

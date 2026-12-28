@@ -52,19 +52,24 @@ export interface HeldLock {
  * Request an exclusive cross-tab lock and hold it until `release()`.
  * `onAcquired` runs when this context becomes the holder; while another context
  * holds the lock the request waits in the browser queue and takes over
- * automatically when the holder releases or closes. Without Web Locks the
- * callback runs immediately (best-effort local fallback).
+ * automatically when the holder releases or closes. Returning `false` from
+ * `onAcquired` declines the lock and releases it immediately. Without Web
+ * Locks the callback runs immediately (best-effort local fallback).
  */
-export function holdExclusiveLock(name: string, onAcquired: () => void): HeldLock {
+export function holdExclusiveLock(name: string, onAcquired: () => boolean | void): HeldLock {
     let active = true
     let acquired = false
     let endHold: (() => void) | null = null
     const abort = new AbortController()
     const manager = lockManager()
 
-    if (!manager) {
+    function beginHold(): boolean {
         acquired = true
-        onAcquired()
+        return onAcquired() !== false
+    }
+
+    if (!manager) {
+        beginHold()
         return { release() { active = false } }
     }
 
@@ -84,16 +89,14 @@ export function holdExclusiveLock(name: string, onAcquired: () => void): HeldLoc
         if ((error as { name?: string } | null)?.name === 'AbortError') return
         if (!active || acquired) return
         log('[Sync] Poll leadership lock failed; polling without a leader:', error)
-        acquired = true
-        onAcquired()
+        beginHold()
     }
 
     let request: Promise<unknown>
     try {
         request = manager.request(name, { mode: 'exclusive', signal: abort.signal }, async () => {
             if (!active) return
-            acquired = true
-            onAcquired()
+            if (!beginHold()) return
             await new Promise<void>((resolve) => {
                 if (!active) {
                     resolve()

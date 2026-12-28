@@ -209,5 +209,11 @@ test.describe('Sync polling', () => {
         await setVisibility(leader, 'hidden');
         await expect.poll(() => tabHeadCalls(follower), { timeout: 5000, intervals: [100] })
             .toBeGreaterThan(followerBaseline);
+
+        const followerAfterTakeover = await tabHeadCalls(follower);
+        const leaderAfterHide = await tabHeadCalls(leader);
+        await expect.poll(() => tabHeadCalls(follower), { timeout: 5000, intervals: [100] })
+            .toBeGreaterThanOrEqual(followerAfterTakeover + 3);
+        expect((await tabHeadCalls(leader)) - leaderAfterHide).toBeLessThanOrEqual(1);
     });
 });

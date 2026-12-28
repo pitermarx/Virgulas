@@ -121,9 +121,9 @@ for size shows its own "too large to sync" status instead of a generic sync erro
 Several open tabs can edit the same persistent document at once: each save briefly locks, merges
 its changes against the stored copy using the tab's base snapshot (so edits to different nodes or
 fields combine), and shows the same conflict dialog for same-field clashes instead of letting one
-tab silently overwrite the other. In Remote mode every tab keeps its own sync position and only
-one tab talks to the server at a time, while the shared offline cache is merge-written on every
-save.
+tab silently overwrite the other. In Remote mode every tab keeps its own sync position and one
+visible, online leader tab polls; it checks immediately when you return to the app and the shared
+offline cache is merge-written on every save.
 
 Other data tools: export/import `.vmd` backups, change your encryption passphrase, and enable
 biometric unlock (fingerprint/face/device PIN) for this device.
