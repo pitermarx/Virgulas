@@ -1,5 +1,6 @@
 import { describe, it, afterEach } from 'bun:test'
 import { createPollScheduler, pollEligible } from '../../../source/js/polling.js'
+import { holdExclusiveLock } from '../../../source/js/writeLock.js'
 import { assert, assertEqual } from '../testing.js'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -198,7 +199,7 @@ describe('poll leadership', () => {
         }
     })
 
-    it('cancels a queued leader request when hidden before taking over', async () => {
+    it('cancels a queued leader request when the scheduler stops', async () => {
         const locks = fakeLocks()
         Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
         setVisibility('visible'); setOnline(true)
@@ -213,7 +214,7 @@ describe('poll leadership', () => {
             await sleep(5)
             assertEqual(locks.waiting('virgulas-remote-poll'), 1, 'second tab waiting')
 
-            // Hide the waiting tab: its queued request is cancelled.
+            // The waiting tab stops before it takes over: the queued request is cancelled.
             b.stop()
             await sleep(5)
             assertEqual(locks.waiting('virgulas-remote-poll'), 0, 'cancelled waiter removed')
@@ -226,6 +227,129 @@ describe('poll leadership', () => {
         } finally {
             a.stop()
             b.stop()
+        }
+    })
+
+    it('releases a queued grant that arrives while ineligible and recovers when eligible again', async () => {
+        const locks = fakeLocks()
+        Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+        setVisibility('visible'); setOnline(true)
+
+        let first = 0
+        let second = 0
+        const a = createPollScheduler(() => { first++ }, () => 100_000)
+        const b = createPollScheduler(() => { second++ }, () => 100_000)
+        try {
+            a.start()
+            b.start()
+            await sleep(5)
+            assertEqual(locks.waiting('virgulas-remote-poll'), 1, 'second tab queued behind leader')
+
+            // The queued tab becomes ineligible before its visibilitychange task
+            // runs, then the leader releases and grants it the lock anyway.
+            setVisibility('hidden')
+            a.stop()
+            await sleep(5)
+            assertEqual(locks.held.has('virgulas-remote-poll'), false, 'declined grant releases the lock immediately')
+            assertEqual(second, 0, 'ineligible grant does not lead or poll')
+
+            // It becomes visible before the queued visibilitychange events run.
+            setVisibility('visible', true)
+            await sleep(5)
+            assertEqual(locks.held.has('virgulas-remote-poll'), true, 'visible tab reacquires the lock')
+            assert(second >= 1, `polling resumes after the stale grant (polls=${second})`)
+        } finally {
+            a.stop()
+            b.stop()
+        }
+    })
+})
+
+describe('holdExclusiveLock', () => {
+    it('releases a declined lock immediately for the next waiter', async () => {
+        const locks = fakeLocks()
+        Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
+        let firstCalls = 0
+        let secondCalls = 0
+        const first = holdExclusiveLock('decline-test', () => {
+            firstCalls++
+            return false
+        })
+        try {
+            await sleep(5)
+            assertEqual(firstCalls, 1, 'acquisition callback ran')
+            assertEqual(locks.held.has('decline-test'), false, 'declined acquisition released the lock')
+
+            const second = holdExclusiveLock('decline-test', () => {
+                secondCalls++
+                return true
+            })
+            try {
+                await sleep(5)
+                assertEqual(secondCalls, 1, 'next waiter acquired the lock')
+                assertEqual(locks.held.has('decline-test'), true, 'next waiter holds it')
+            } finally {
+                second.release()
+            }
+        } finally {
+            first.release()
+        }
+    })
+
+    it('falls back to running onAcquired when the lock request throws synchronously', () => {
+        Object.defineProperty(navigator, 'locks', {
+            configurable: true,
+            value: { request() { throw new Error('locks unavailable') } }
+        })
+        let calls = 0
+        const held = holdExclusiveLock('throw-test', () => {
+            calls++
+            return true
+        })
+        try {
+            assertEqual(calls, 1, 'synchronous failure falls back to local polling')
+        } finally {
+            held.release()
+        }
+    })
+
+    it('falls back on a rejected request and ignores AbortError', async () => {
+        let calls = 0
+        Object.defineProperty(navigator, 'locks', {
+            configurable: true,
+            value: { request() { return Promise.reject(new Error('lock failed')) } }
+        })
+        const failed = holdExclusiveLock('reject-test', () => {
+            calls++
+            return true
+        })
+        try {
+            await sleep(5)
+            assertEqual(calls, 1, 'non-abort rejection falls back to local polling')
+        } finally {
+            failed.release()
+        }
+
+        calls = 0
+        Object.defineProperty(navigator, 'locks', {
+            configurable: true,
+            value: {
+                request() {
+                    const error = new Error('aborted')
+                    error.name = 'AbortError'
+                    return Promise.reject(error)
+                }
+            }
+        })
+        const aborted = holdExclusiveLock('abort-test', () => {
+            calls++
+            return true
+        })
+        try {
+            await sleep(5)
+            assertEqual(calls, 0, 'AbortError is not a fallback acquisition')
+        } finally {
+            aborted.release()
         }
     })
 })

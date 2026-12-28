@@ -666,10 +666,11 @@ every 60s:  token = remoteStore.head()
   branch leaves the baseline alone and the deserialize-triggered save stamps
   after its own successful push (sync-05).
 - Polling runs only while this tab is visible and online. One eligible tab
-  holds the held Web Lock (`virgulas-remote-poll`) and owns the 60-second
-  interval; others queue behind it and take over when it hides, goes offline,
-  locks, signs out or closes. Becoming visible or online polls once immediately
-  before resuming the interval. A tab without Web Locks polls on its own.
+  holds the Web Lock (`virgulas-remote-poll`) and owns the 60-second interval;
+  others queue behind it and take over when it hides, goes offline, locks,
+  signs out or closes. When the leader becomes visible or online again, it
+  polls once immediately before resuming the interval. A browser without Web
+  Locks polls per eligible tab.
 - `write()` returning the new head token is what prevents the self-push
   ping-pong: the poller adopts the token its own write produced, so it never
   re-pulls its own update.
@@ -681,7 +682,7 @@ every 60s:  token = remoteStore.head()
   `network`/`unauthenticated` errors. Stores do single operations only.
   `syncEngine.ts` owns the one step: the injected store, the head probe, the
   pull-before-push cycle, the retry policy, the clocks and the conflict
-  hand-off. `sync.ts` only schedules the poll and resolves the backend.
+  hand-off. `sync.ts` delegates scheduling to `polling.ts` and resolves the backend.
 - The Remote save edge (`persistence.ts`) keeps the durable local copy first:
   whenever a save lands, the cache write precedes the network push, and the
   network push waits for the typing gate; the next save retries it. There is
