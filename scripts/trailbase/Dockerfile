@@ -44,6 +44,16 @@ RUN if [ -n "$APP_VERSION" ]; then \
       bun run build; \
     fi
 
+# Virgulas document endpoint (WASM guest). Kept on its own Rust builder stage so
+# TrailBase upgrades rebuild the guest against the matching trailbase-wasm crate.
+# `--locked` uses the committed Cargo.lock; the component implements the
+# prototype VGB1 document protocol for /api/virgulas/v1/document.
+FROM rust:1.101-slim-bookworm AS guest
+RUN rustup target add wasm32-wasip2
+WORKDIR /guest
+COPY scripts/trailbase/guest/ ./
+RUN cargo build --locked --release --target wasm32-wasip2
+
 # Pinned: 0.37.0 (2026-11-26) does not boot — its bundled auth UI wasm panics
 # parsing the server's git version (the regex crate in that build lacks its
 # unicode-perl feature), so the container exits before it ever listens. Move the
@@ -57,12 +67,16 @@ FROM trailbase/trailbase:0.36.3
 # listens (issue #105).
 #
 # The outlines schema (migration) + record API with the owner ACL rules
-# (docs/storage-interface.md §4.2).
+# (docs/storage-interface.md §4.2), plus the vg_documents migration for the
+# custom document endpoint prototype.
 COPY --chown=trailbase:trailbase --from=build /app/scripts/trailbase/traildepot/config.textproto /app/traildepot/config.textproto
 COPY --chown=trailbase:trailbase --from=build /app/scripts/trailbase/traildepot/migrations /app/traildepot/migrations
-# The SQLite data directory must exist and belong to that user too, so the named
-# volume compose mounts here inherits its owner instead of coming up root-owned.
-RUN mkdir -p /app/traildepot/data
+# The SQLite data and WASM directories must exist and belong to the base image's
+# unprivileged `trailbase` user, so mounted volumes inherit that owner and
+# TrailBase can load/rewrite its runtime files instead of failing with
+# PermissionDenied before it listens.
+RUN mkdir -p /app/traildepot/data /app/traildepot/wasm
+COPY --chown=trailbase:trailbase --from=guest /guest/target/wasm32-wasip2/release/virgulas_document_guest.wasm /app/traildepot/wasm/virgulas_document.wasm
 # The built app, served by TrailBase on the same origin as the API.
 COPY --from=build /app/dist /public
 CMD ["/app/trail", "--depot", "/app/traildepot", "run", "--public-dir", "/public", "--spa", "--address", "0.0.0.0:4000"]

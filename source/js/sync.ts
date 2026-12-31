@@ -7,9 +7,10 @@
 
 import { signal } from '@preact/signals'
 import { store } from './utils.js'
-import { HOSTED_BACKEND, parseBackendConfig, StoreError, type AuthProvider, type BackendConfig, type RawStore } from './storage.js'
+import { HOSTED_BACKEND, parseBackendConfig, StoreError, type AuthProvider, type BackendConfig, type BinaryRawStore, type RawStore } from './storage.js'
 import { ensureSupabaseClient, supabaseAuth, supabaseRaw } from './supabaseBackend.js'
 import { sameOriginTrailbase, trailbaseAuth, trailbaseRaw } from './trailbaseBackend.js'
+import { trailbaseDocumentRaw } from './trailbaseDocument.js'
 import { createRemoteSyncAttempt, syncOnce } from './syncEngine.js'
 import { createPollScheduler } from './polling.js'
 
@@ -31,12 +32,21 @@ import { createPollScheduler } from './polling.js'
  * Resolution runs once per session and only inside the remote flows, so
  * startup never depends on a network round trip.
  */
-let resolvedBackend: { raw: RawStore; auth: AuthProvider } | null = null
+export interface ResolvedBackend {
+    kind: 'trailbase' | 'supabase'
+    /** Legacy record adapter (TrailBase `outlines`) or Supabase RawStore. */
+    raw: RawStore
+    /** TrailBase's custom VGB1 document endpoint; null on Supabase. */
+    documentRaw: BinaryRawStore | null
+    auth: AuthProvider
+}
+
+let resolvedBackend: ResolvedBackend | null = null
 // A signal so the UI labels re-render when the remote flow resolves the server.
 const resolvedKind = signal<'trailbase' | 'supabase'>('supabase')
 let resolvedUrl = ''
 
-export async function backend(): Promise<{ raw: RawStore; auth: AuthProvider }> {
+export async function backend(): Promise<ResolvedBackend> {
     if (!resolvedBackend) {
         const override = store.backend.get()
         const config: BackendConfig = override
@@ -47,10 +57,23 @@ export async function backend(): Promise<{ raw: RawStore; auth: AuthProvider }> 
         resolvedKind.value = config.backend === 'trailbase' ? 'trailbase' : 'supabase'
         resolvedUrl = config.url || ''
         if (config.backend === 'trailbase') {
-            resolvedBackend = { raw: trailbaseRaw(config), auth: trailbaseAuth(config) }
+            // The legacy record adapter remains as the read/upgrade fallback for
+            // existing `outlines` rows; new writes go to the binary endpoint.
+            const legacy = trailbaseRaw(config)
+            resolvedBackend = {
+                kind: 'trailbase',
+                raw: legacy,
+                documentRaw: trailbaseDocumentRaw(config, legacy),
+                auth: trailbaseAuth(config)
+            }
         } else {
             const client = await ensureSupabaseClient(config)
-            resolvedBackend = { raw: supabaseRaw(client), auth: supabaseAuth(client) }
+            resolvedBackend = {
+                kind: 'supabase',
+                raw: supabaseRaw(client),
+                documentRaw: null,
+                auth: supabaseAuth(client)
+            }
         }
         remoteResetAvailable.value = !!resolvedBackend.auth.requestPasswordReset
     }
@@ -98,18 +121,21 @@ export const remoteSync = {
     },
     /** True when the configured backend can delete the auth account. */
     hasDeleteUser: async () => !!(await backend()).auth.deleteUser,
-    /** Deletes the signed-in user's own document row (ACL/RLS-scoped). The
+    /** Deletes the signed-in user's own document/row (ACL/RLS-scoped). The
      * auth account itself is only removed when deleteUser is present. */
     deleteOutline: async () => {
-        await (await backend()).raw.clearRaw()
+        const resolved = await backend()
+        await (resolved.documentRaw ?? resolved.raw).clearRaw()
     },
     /**
      * Boot existence probe for a remembered Remote mode: no decryption, no
      * passphrase. Supabase answers from `updated_at` without the document;
-     * TrailBase's only probe downloads the record, so its `exists()` caches
-     * that row for the unlock read that follows.
+     * TrailBase uses the tiny document meta probe with the legacy-row fallback.
      */
-    rowExists: async () => (await backend()).raw.exists(),
+    rowExists: async () => {
+        const resolved = await backend()
+        return (resolved.documentRaw ?? resolved.raw).exists()
+    },
 
     /** Eager backend resolution — the wizard's cloud path calls this so the
      * credentials form names the resolved server as soon as it renders. */
@@ -122,8 +148,8 @@ export const remoteSync = {
      * quota binds.
      */
     documentBudget: async () => {
-        const { raw } = await backend()
-        return raw.documentBudget?.() ?? null
+        const resolved = await backend()
+        return resolved.documentRaw ? null : (resolved.raw.documentBudget?.() ?? null)
     }
 }
 

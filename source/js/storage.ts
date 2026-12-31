@@ -28,6 +28,7 @@ export type StoreErrorCode =
     | 'not-found'           // backend reports the record does not exist
     | 'invalid-input'       // request rejected by validation/policy (4xx) — retrying cannot help
     | 'too-large'           // payload exceeds the backend's size bound (quota, row limit)
+    | 'stale-write'         // conditional write lost: the remote revision changed or exists
     | 'invalid-document'    // codec parse/validate failure
     | 'corrupt-data'        // undecryptable/structurally broken at-rest payload
     | 'unsupported-runtime' // envelope from the future, or missing browser API
@@ -179,6 +180,39 @@ export interface RawStore {
      * back rather than misreport a cap.
      */
     documentBudget?(): Promise<number | null>
+}
+
+// ── BinaryRawStore — binary envelope transport (prototype §5) ────────────────
+
+/** A complete binary envelope (VGB1 today). The salt and KDF parameters live
+ * inside `data`; the adapter never parses or decrypts it. */
+export interface BinaryRawRecord {
+    data: Uint8Array
+    /** Opaque change token of the stored revision (ETag/revision string). */
+    updatedAt?: string
+}
+
+/**
+ * The binary sibling of RawStore used by the document-endpoint prototype
+ * (docs/trailbase-wasm-backend-proposal.md). It is below the crypto line too:
+ * the encrypted VGB1 decorator owns encryption and key retention; the adapter
+ * only transports bytes and implements conditional writes.
+ */
+export interface BinaryRawStore {
+    readonly capabilities: StoreCapabilities
+    readRaw(): Promise<BinaryRawRecord | null>
+    /**
+     * Conditional upsert. `expectedHead === undefined` uses the adapter's
+     * last-observed head (from read/head/write); `null` requires that no
+     * document exists (`If-None-Match: *`); a string requires that exact
+     * revision (`If-Match`). A lost precondition throws
+     * StoreError('stale-write'); the stored revision is unchanged.
+     * Resolves with the new head token.
+     */
+    writeRaw(record: BinaryRawRecord, expectedHead?: string | null): Promise<string | null>
+    clearRaw(): Promise<void>
+    exists(): Promise<boolean>
+    head?(): Promise<string | null>
 }
 
 // ── Unlock result (§4.3) ─────────────────────────────────────────────────

@@ -497,9 +497,9 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   `mergeWithBase` (per-write tab merges), and `applyConflictResolutions` for the
   shared conflict dialog. No store I/O.
 - `storage.ts`:
-  Storage seam contracts (see `docs/storage-interface.md`): `DocStore`, `StringStore`, `RawStore`, `AuthProvider`, `StoreCapabilities`, and the two-channel `StoreError` taxonomy. Contracts only — adapters import this module, never the reverse.
+  Storage seam contracts (see `docs/storage-interface.md`): `DocStore`, `StringStore`, `RawStore`, `BinaryRawStore` (the VGB1 prototype's binary transport), `AuthProvider`, `StoreCapabilities`, and the two-channel `StoreError` taxonomy. Contracts only — adapters import this module, never the reverse.
 - `encryptedStore.ts`:
-  The crypto decorator: `encrypted(raw, session)` wraps a RawStore into a StringStore, and `KeySession` is the single in-memory retention point for the session passphrase (rotation, lock). All crypto goes through `crypto2.ts` (Rule 7).
+  The crypto decorators: `encrypted(raw, session)` wraps a RawStore into a StringStore, `encryptedVGB1(raw, session)` wraps a BinaryRawStore using the binary VGB1 envelope, and `KeySession` is the single in-memory retention point for the session passphrase (rotation, lock). All crypto goes through `crypto2.ts` (Rule 7).
 - `fileStore.ts`, `localStore.ts`:
   Built-in backend adapters: the File System Access `.vmd` handle store and the `store`-slot
   RawStore behind `vmd_data_enc` (`salt|envelope`, quota failures surface as `too-large`).
@@ -512,6 +512,10 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   Supabase RawStore + AuthProvider over `@supabase/supabase-js` (dynamic import preserved, `__TEST_HOOKS__` seam): row CRUD, `updated_at` head token, cached-session uid on the write path, PGRST116/401/transport error mapping (provider messages preserved), and the auth contract (deleteUser absent by design).
 - `trailbaseBackend.ts`:
   Pure-`fetch` RawStore + AuthProvider for TrailBase (the same-origin default): register/sign-in/reset/logout/delete, one 401 → refresh → retry, and `outlines` row CRUD. Because the records API has no column projection, its `exists` boot probe caches the listed record for the next `readRaw()` (boot probe → unlock); `head` stays uncached so a pull re-reads fresh.
+- `trailbaseSession.ts`:
+  Shared TrailBase session persistence (`store.backendSession`), JWT claims decoding, authenticated fetch with one 401/403 → refresh → retry cycle, and response/error parsing used by both TrailBase adapters. The binary response variant preserves headers and bytes for the document endpoint.
+- `trailbaseDocument.ts`:
+  `BinaryRawStore` adapter for the custom TrailBase WASM endpoint (`/api/virgulas/v1/document`): meta/read/write/delete over binary VGB1 bodies, ETag revisions with `If-Match`/`If-None-Match` CAS, a typed `stale-write` error on 412, and a read-through fallback that repackages a legacy `outlines` v2 row before the first endpoint save. Wired into Remote via `sync.ts`/`persistence.ts` for TrailBase; Supabase still uses its own adapter and the cutover to TrailBase-only has not happened.
 - `cachedStore.ts`:
   The offline-cache decorator (§4.7): Remote = `codecStore(jsonCodec, cached(encrypted(raw), encrypted(slotRaw)))` — cache-first writes, network-only read fallback, exists-union, primary-only head and unlock.
 - `lockScreen.ts`:
@@ -527,7 +531,7 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   capability, busy flag, the admin form fields). Binds its own dialog focus and
   calls the lock screen's API for lock/purge; persistence owns mode and storage.
 - `persistence.ts`:
-  Persistence orchestration for Local/Remote/File/Memory modes, unlock/sign-in flows, autosave wiring, export/import. Local is `codecStore(jsonCodec, encrypted(slotRaw))`, File is `codecStore(vmdCodec, fileStore)` and Remote is `codecStore(jsonCodec, cached(encrypted(raw), encrypted(slotRaw)))` over one shared KeySession, with the sync store's write overridden to upload the server row only; Memory keeps no store instance (the live outline is the store, docs/storage-interface.md §4.6). Saves for Local, File and the Remote offline cache go through `writeCoordinator` (short write lock + snapshot merge), with the coordinator base reset on unlock/mode switch; the Remote sync hooks merge the shared cache before a network step and write sync results back after it. `localSaveFailed` surfaces failed local/file/cache saves (data-06); a rotated remote locks the session and prompts (sync-01) via `remoteRekeyedNotice`. Owns the session lifecycle, the store construction and the Remote save edge: every save keeps the durable local copy first, then hands the document to `syncEngine.syncOnce` when the typing gate is open. The live session is one `sessionState` value (`locked`/`memory`/`filesystem`/`local`/`remote`); `authMode` is only the mode selected for the lock screen. The debounce itself lives in `savePipeline.ts`.
+  Persistence orchestration for Local/Remote/File/Memory modes, unlock/sign-in flows, autosave wiring, export/import. Local is `codecStore(jsonCodec, encrypted(slotRaw))`, File is `codecStore(vmdCodec, fileStore)` and Remote is `codecStore(jsonCodec, cached(primary, encrypted(slotRaw)))` over one shared KeySession — `primary` is `encryptedVGB1(documentEndpoint)` for TrailBase and `encrypted(supabaseRaw)` for Supabase — with the sync store's write overridden to upload the server row only; Memory keeps no store instance (the live outline is the store, docs/storage-interface.md §4.6). Saves for Local, File and the Remote offline cache go through `writeCoordinator` (short write lock + snapshot merge), with the coordinator base reset on unlock/mode switch; the Remote sync hooks merge the shared cache before a network step and write sync results back after it. `localSaveFailed` surfaces failed local/file/cache saves (data-06); a rotated remote locks the session and prompts (sync-01) via `remoteRekeyedNotice`. Owns the session lifecycle, the store construction and the Remote save edge: every save keeps the durable local copy first, then hands the document to `syncEngine.syncOnce` when the typing gate is open. The live session is one `sessionState` value (`locked`/`memory`/`filesystem`/`local`/`remote`); `authMode` is only the mode selected for the lock screen. The debounce itself lives in `savePipeline.ts`.
 - `syncEngine.ts`:
   The remote sync engine: the single `syncOnce` pull-before-push step, the
   injected composed DocStore, the head-token probe, the retry policy, the
@@ -536,7 +540,9 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   head and remote base snapshot (the `lastSyncedAt` timestamp merge remains the
   fallback), the network step runs under a cross-tab Web Lock, and the
   persistence-installed cache hooks keep the shared offline copy merged around
-  every sync. Every caller decides *when* to sync; the *how* lives here only.
+  every sync. A `stale-write` (conditional write lost a revision race) re-enters
+  the pull-before-push step so the winning revision is read and merged before a
+  bounded retry; every caller decides *when* to sync, the *how* lives here only.
 - `sync.ts`:
   Remote sync scheduling: backend resolution, the
   background poll delegation to `polling.ts`, the cheap `rowExists` boot probe,

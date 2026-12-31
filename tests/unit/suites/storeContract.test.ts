@@ -10,9 +10,9 @@ import { describe, it } from 'bun:test'
 
 import { fileStore, isFileStoreAvailable } from '../../../source/js/fileStore.js'
 import { slotRaw } from '../../../source/js/localStore.js'
-import { encrypted, createKeySession } from '../../../source/js/encryptedStore.js'
+import { encrypted, encryptedVGB1, createKeySession } from '../../../source/js/encryptedStore.js'
 import { codecStore, jsonCodec } from '../../../source/js/docCodec.js'
-import { StoreError, type RawRecord, type RawStore, type StringStore } from '../../../source/js/storage.js'
+import { StoreError, type BinaryRawRecord, type BinaryRawStore, type RawRecord, type RawStore, type StringStore } from '../../../source/js/storage.js'
 import { store } from '../../../source/js/utils.js'
 import { assert, assertEqual } from '../testing.js'
 
@@ -22,6 +22,33 @@ import { assert, assertEqual } from '../testing.js'
 function fakeRaw(capabilities?: Partial<RawStore['capabilities']>): RawStore & { records: RawRecord[]; writes: RawRecord[] } {
     const records: RawRecord[] = []
     const writes: RawRecord[] = []
+    return {
+        records,
+        writes,
+        capabilities: {
+            durable: 'always',
+            encrypted: false,
+            authenticated: false,
+            changeDetection: true,
+            available: true,
+            ...capabilities
+        },
+        async readRaw() { return records[0] ?? null },
+        async writeRaw(record) {
+            writes.push(record)
+            records[0] = record
+            return `token-${writes.length}`
+        },
+        async clearRaw() { records.length = 0 },
+        async exists() { return records.length > 0 },
+        async head() { return records.length > 0 ? `token-${writes.length}` : null }
+    }
+}
+
+/** In-memory BinaryRawStore for the VGB1 decorator contract. */
+function fakeBinaryRaw(capabilities?: Partial<BinaryRawStore['capabilities']>): BinaryRawStore & { records: BinaryRawRecord[]; writes: BinaryRawRecord[] } {
+    const records: BinaryRawRecord[] = []
+    const writes: BinaryRawRecord[] = []
     return {
         records,
         writes,
@@ -248,6 +275,9 @@ await stringStoreContract(() => encrypted(sharedRaw, createKeySession()), 'encry
 const sharedSlot = fakeSlot()
 await stringStoreContract(() => encrypted(slotRaw(sharedSlot), createKeySession()), 'encrypted over local slot', { passphrase: 'test-passphrase-123' })
 
+const sharedBinary = fakeBinaryRaw()
+await stringStoreContract(() => encryptedVGB1(sharedBinary, createKeySession()), 'encrypted VGB1 over fake binary raw', { passphrase: 'test-passphrase-123' })
+
 // ─── unlock result passthrough ──────────────────────────────────────────────
 
 describe('contract — codecStore unlock passthrough', () => {
@@ -350,6 +380,14 @@ describe('capability descriptors', () => {
       assertEqual(caps.durable, 'prompt', 'inherited durability')
       assertEqual(caps.encrypted, true, 'encryption is the decorator\u2019s doing')
       assertEqual(caps.changeDetection, true, 'inherited change detection')
+  })
+
+  it('encryptedVGB1 inherits the binary descriptor and sets encrypted: true', () => {
+      const raw = fakeBinaryRaw({ durable: 'always' })
+      const caps = encryptedVGB1(raw, createKeySession()).capabilities
+      assertEqual(caps.durable, 'always', 'inherited durability')
+      assertEqual(caps.encrypted, true, 'VGB1 decorator sets encrypted')
+      assertEqual(caps.authenticated, false, 'inherits binary raw authentication flag')
   })
 
   // ─── local slot specifics ────────────────────────────────────────────────────

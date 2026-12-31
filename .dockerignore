@@ -21,6 +21,7 @@ scripts/trailbase/traildepot/uploads
 scripts/trailbase/traildepot/backups
 scripts/trailbase/traildepot/secrets
 scripts/trailbase/traildepot/scripts
+scripts/trailbase/guest/target
 scripts/trailbase/traildepot/migrations/main
 scripts/trailbase/traildepot/metadata.textproto
 scripts/trailbase/traildepot/trailbase.d.ts

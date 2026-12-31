@@ -9,21 +9,21 @@ import { test, expect, type Page } from '../test';
  * full register/sign-in/push flow against it.
  */
 
-type TrailRow = { id: number; user: string; data: string; salt: string | null; updated_at: string }
+type TrailRow = { revision: number; owner: string; data: Uint8Array }
 
 type TrailState = {
     users: Map<string, { id: string; email: string; password: string }>
     row: TrailRow | null
     loginCalls: number
     registerCalls: number
-    patchCalls: number
-    postCalls: number
+    putCalls: number
+    documentDeleteCalls: number
     authDeleteCalls: number
-    recordDeleteCalls: number
+    stalePutOnce?: boolean
 }
 
 function makeTrailState(): TrailState {
-    return { users: new Map(), row: null, loginCalls: 0, registerCalls: 0, patchCalls: 0, postCalls: 0, authDeleteCalls: 0, recordDeleteCalls: 0 };
+    return { users: new Map(), row: null, loginCalls: 0, registerCalls: 0, putCalls: 0, documentDeleteCalls: 0, authDeleteCalls: 0 };
 }
 
 /** Installs the route-mocked TrailBase API. The state lives in the Node scope:
@@ -71,43 +71,93 @@ const installTrailbaseMock = async (page: Page, state: TrailState) => {
         return fulfill(route, 404, {});
     });
 
-    await page.route('**/api/records/v1/**', async (route) => {
+    // The custom TrailBase document endpoint (binary VGB1 transport + ETag CAS).
+    // `state.stalePutOnce` lets a test simulate another writer winning between
+    // the app's head probe and its PUT.
+    await page.route('**/api/virgulas/v1/document**', async (route) => {
         const path = new URL(route.request().url()).pathname;
         const method = route.request().method();
         const auth = route.request().headers()['authorization'] || '';
         if (!auth.startsWith('Bearer ')) return fulfill(route, 401, { error: 'no auth' });
 
-        if (method === 'GET' && path.endsWith('/outlines')) {
-            return fulfill(route, 200, state.row ? { records: [state.row] } : { records: [] });
+        const etag = state.row ? `"r${state.row.revision}"` : null;
+        const headers = (extra: Record<string, string> = {}) => ({
+            ...(etag ? { ETag: etag, 'X-VG-Revision': String(state.row!.revision) } : {}),
+            ...extra
+        });
+
+        if (path.endsWith('/meta')) {
+            if (!state.row) return fulfill(route, 404, { error: 'No document exists.' });
+            return route.fulfill({ status: 200, headers: headers(), body: '' });
         }
-        if (method === 'POST' && path.endsWith('/outlines')) {
-            state.postCalls++;
-            const body = route.request().postDataJSON();
-            state.row = { id: 1, user: body.user, data: body.data, salt: body.salt, updated_at: body.updated_at };
-            return fulfill(route, 200, { ids: [1] });
+        if (method === 'GET') {
+            if (!state.row) return fulfill(route, 404, { error: 'No document exists.' });
+            return route.fulfill({
+                status: 200,
+                headers: headers({ 'Content-Type': 'application/vnd.virgulas.document' }),
+                body: Buffer.from(state.row.data)
+            });
         }
-        if (method === 'PATCH') {
-            state.patchCalls++;
-            const body = route.request().postDataJSON();
-            state.row = { ...(state.row ?? { id: 1, user: 'tb-user-1' }), data: body.data, salt: body.salt, updated_at: body.updated_at };
-            return fulfill(route, 200, { record: state.row });
+        if (method === 'PUT') {
+            state.putCalls++;
+            const raw = route.request().postDataBuffer();
+            const bytes = raw ? Uint8Array.from(raw) : new Uint8Array();
+            if (state.stalePutOnce) {
+                state.stalePutOnce = false;
+                // Another device wins the revision race; the client retry must
+                // re-read this newer row and merge rather than overwrite it.
+                const base = state.row ?? { revision: 0, owner: 'tb-user-1', data: bytes };
+                state.row = { ...base, revision: base.revision + 1, data: bytes };
+                return route.fulfill({
+                    status: 412,
+                    headers: { 'Content-Type': 'application/json', ETag: `"r${state.row.revision}"` },
+                    body: JSON.stringify({ error: 'The document changed.', code: 'stale-write' })
+                });
+            }
+            const ifNoneMatch = route.request().headers()['if-none-match'];
+            const ifMatch = route.request().headers()['if-match'];
+            if (!state.row) {
+                if (ifNoneMatch !== '*') {
+                    return fulfill(route, 412, { error: 'The document does not exist.', code: 'stale-write' });
+                }
+                state.row = { revision: 1, owner: 'tb-user-1', data: bytes };
+            } else {
+                if (ifMatch !== etag) {
+                    return route.fulfill({
+                        status: 412,
+                        headers: { 'Content-Type': 'application/json', ETag: etag! },
+                        body: JSON.stringify({ error: 'The document changed.', code: 'stale-write' })
+                    });
+                }
+                state.row = { revision: state.row.revision + 1, owner: 'tb-user-1', data: bytes };
+            }
+            return route.fulfill({
+                status: 200,
+                headers: {
+                    ETag: `"r${state.row.revision}"`,
+                    'X-VG-Revision': String(state.row.revision)
+                },
+                body: ''
+            });
         }
         if (method === 'DELETE') {
-            state.recordDeleteCalls++;
+            state.documentDeleteCalls++;
             state.row = null;
-            return fulfill(route, 200, {});
+            return route.fulfill({ status: 204, body: '' });
         }
         return fulfill(route, 404, {});
     });
 };
 
-/** Decrypts the mocked row's envelope in the page (the app's e2e crypto). */
+/** Decrypts the mocked row's VGB1 envelope in the page (the app's e2e crypto). */
 const decryptRow = async (page: Page, passphrase: string): Promise<string> => {
-    return await page.evaluate(async ({ passphrase, row }: { passphrase: string; row: TrailRow | null }) => {
+    const data = state?.row ? Buffer.from(state.row.data).toString('base64') : null;
+    return await page.evaluate(async ({ passphrase, data }: { passphrase: string; data: string | null }) => {
         const app: any = (await import('/js/app.js' as string)).e2e;
-        if (!row?.data || !row?.salt) return '';
-        return await app.decrypt(row.data, passphrase, row.salt);
-    }, { passphrase, row: JSON.parse(JSON.stringify(state?.row ?? null)) });
+        if (!data) return '';
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        return await app.decryptVGB1(bytes, passphrase);
+    }, { passphrase, data });
 };
 
 let state: TrailState;
@@ -189,33 +239,51 @@ test.describe('TrailBase end-to-end (same origin)', () => {
         await page.getByRole('button', { name: 'Unlock' }).click();
         await expect(page.locator('body')).toHaveAttribute('data-main-view', 'rendered');
 
-        // Edit: the save creates the user's row (identity binding: the owner
-        // field, ACL-verified server-side; the salt rides with the record).
+        // Edit: the unlock's first-time write created revision 1 through the
+        // binary endpoint; the edit's save must conditionally update it (If-Match).
         await page.locator('.node-text-md').first().click();
         await page.locator('.node-content input').first().fill('TrailBase edit');
         await page.locator('body').click();
 
-        // The unlock's first-time write already created the row; the edit's
-        // save must PATCH it (upsert semantics).
-        await expect.poll(() => state.patchCalls, { timeout: 15000 }).toBe(1);
-        expect(state.postCalls).toBe(1);
-        expect(state.row?.user).toBe('tb-user-1');   // identity binding: the owner field, ACL-verified
-        expect(state.row?.salt).not.toBeNull();      // the salt rides with the record
-        expect(state.row?.data.startsWith('v2:600000:')).toBe(true);   // the at-rest envelope
+        await expect.poll(() => state.putCalls, { timeout: 15000 }).toBe(2);
+        expect(state.row?.owner).toBe('tb-user-1'); // identity comes from the verified auth context
+        expect(state.row?.revision).toBe(2);        // create on unlock + conditional edit update
+        expect(Array.from(state.row!.data.slice(0, 4))).toEqual([0x56, 0x47, 0x42, 0x31]); // "VGB1"
 
-        // The row's data is ciphertext — decrypt it in the page to check the content.
+        // The row's data is ciphertext — decrypt the binary envelope in the page.
         const firstDecrypt = await decryptRow(page, 'trail-pass-1');
         expect(firstDecrypt).toContain('TrailBase edit');
 
-        // The second save patches the same row (upsert semantics).
+        // The second save conditionally updates the same row.
         await page.locator('.node-text-md').first().click();
         await page.locator('.node-content input').first().fill('TrailBase edit 2');
         await page.locator('body').click();
 
-        // The second save re-encrypts under the same salt; wait for the
-        // decrypted content (the patch may still be debounced).
         await expect.poll(async () => await decryptRow(page, 'trail-pass-1'), { timeout: 15000 }).toContain('TrailBase edit 2');
-        expect(state.row?.user).toBe('tb-user-1');
+        expect(state.putCalls).toBe(3);
+        expect(state.row?.owner).toBe('tb-user-1');
+        expect(state.row?.revision).toBe(3);
+    });
+
+    test('a stale write pulls and merges instead of overwriting the winner', async ({ page }) => {
+        state = makeTrailState();
+        state.users.set('owner@virgulas.com', { id: 'tb-user-1', email: 'owner@virgulas.com', password: 'pw-123456' });
+        await installTrailbaseMock(page, state);
+        await unlockRememberedRemote(page);
+        expect(state.putCalls).toBe(1); // first-time seed created revision 1
+
+        // The next PUT loses the revision race (another writer won and wrote
+        // the same content); the client must pull/merge the new revision rather
+        // than retrying with the stale precondition or overwriting blindly.
+        state.stalePutOnce = true;
+        await page.locator('.node-text-md').first().click();
+        await page.locator('.node-content input').first().fill('Stale race edit');
+        await page.locator('body').click();
+
+        await expect.poll(async () => await decryptRow(page, 'trail-pass-1'), { timeout: 15000 }).toContain('Stale race edit');
+        expect(state.putCalls).toBe(2); // create + the one stale attempt; no blind second PUT
+        expect(state.row?.revision).toBe(2);
+        expect(state.row?.owner).toBe('tb-user-1');
     });
 
     test('the remembered remote mode boots straight into its unlock flow', async ({ page }) => {
@@ -244,7 +312,7 @@ test.describe('TrailBase end-to-end (same origin)', () => {
         await page.getByRole('button', { name: 'Delete account' }).click();
 
         await expect(page.locator('.status-memory-badge')).toBeVisible({ timeout: 5000 });
-        expect(state.recordDeleteCalls).toBe(1);
+        expect(state.documentDeleteCalls).toBe(1);
         expect(state.authDeleteCalls).toBe(1);
         expect(state.row).toBeNull();
     });

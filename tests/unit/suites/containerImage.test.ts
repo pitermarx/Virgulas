@@ -21,23 +21,42 @@ describe('All-in-one image boots as its own user', () => {
     const copies = dockerfile
       .split('\n')
       .filter((line) => line.startsWith('COPY') && line.includes('/app/traildepot/'))
-    assertEqual(copies.length, 2, 'the Dockerfile must copy the config and the migrations into the depot')
+    assertEqual(
+      copies.length,
+      3,
+      'the Dockerfile must copy the config, the migrations and the document WASM guest into the depot'
+    )
     for (const line of copies) {
       assert(
         line.includes('--chown=trailbase:trailbase'),
         `${line} must use --chown=trailbase:trailbase; a root-owned depot crash-loops`
       )
     }
+    assert(
+      copies.some((line) => line.includes('/app/traildepot/wasm/virgulas_document.wasm')),
+      'the Dockerfile must install the document guest under /app/traildepot/wasm'
+    )
   })
 
   it('does not switch the image back to root', () => {
     assert(!/^USER\s+root/m.test(dockerfile), 'the image must keep running as the base image user')
   })
 
-  it('creates the data directory so a named volume inherits its owner', () => {
+  it('creates the data and wasm directories so a named volume inherits its owner', () => {
     assert(
-      dockerfile.includes('mkdir -p /app/traildepot/data'),
-      'the data dir must exist in the image (compose mounts a named volume there)'
+      dockerfile.includes('mkdir -p /app/traildepot/data /app/traildepot/wasm'),
+      'the data and wasm dirs must exist in the image (compose mounts a named volume at data)'
+    )
+  })
+
+  it('builds the document guest in a pinned Rust stage', () => {
+    assert(
+      /^FROM rust:1\.\d+-slim-bookworm AS guest$/m.test(dockerfile),
+      'the Dockerfile must build the guest from a pinned Rust bookworm image'
+    )
+    assert(
+      dockerfile.includes('cargo build --locked --release --target wasm32-wasip2'),
+      'the guest build must use the committed lockfile and wasm32-wasip2 target'
     )
   })
 

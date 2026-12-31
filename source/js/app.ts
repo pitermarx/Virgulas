@@ -9,7 +9,7 @@ import persistence from './persistence.js';
 import outline from './outline.js';
 import { store } from './utils.js';
 import inbox from './inbox.js';
-import { encrypt, decrypt, randomId, generateSalt } from './crypto2.js';
+import { encrypt, decrypt, decryptVGB1, randomId, generateSalt } from './crypto2.js';
 import { pendingConflicts } from './syncEngine.js';
 import { mergeDocuments } from './merge.js';
 import {
@@ -308,6 +308,7 @@ export interface E2EExports {
   inbox: typeof inbox
   encrypt: typeof encrypt
   decrypt: typeof decrypt
+  decryptVGB1: typeof decryptVGB1
   randomId: typeof randomId
   generateSalt: typeof generateSalt
   pendingConflicts: typeof pendingConflicts
@@ -324,6 +325,7 @@ const e2eExports: E2EExports = typeof __TEST_HOOKS__ !== 'undefined' && __TEST_H
     inbox,
     encrypt,
     decrypt,
+    decryptVGB1,
     randomId,
     generateSalt,
     pendingConflicts,

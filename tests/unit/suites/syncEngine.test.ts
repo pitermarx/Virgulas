@@ -377,6 +377,96 @@ describe('syncOnce — pull-before-push', () => {
     })
 })
 
+describe('syncOnce — stale-write retry', () => {
+
+    function staleStore(remote: OutlineDoc, headSequence: Array<string | null>, failWrites = 1) {
+        const writes: OutlineDoc[] = []
+        let headCalls = 0
+        const store: DocStore = {
+            async read() { return remote },
+            async write(next) {
+                writes.push(next)
+                if (writes.length <= failWrites) throw new StoreError('stale-write', 'The document changed.', { status: 412 })
+                return `h${headCalls + 1}`
+            },
+            async clear() { },
+            async exists() { return true },
+            async head() {
+                const token = headSequence[Math.min(headCalls, headSequence.length - 1)] ?? null
+                headCalls++
+                return token
+            },
+            async unlock() { },
+            async lock() { },
+            capabilities: CAPABILITIES
+        }
+        return { store, writes, headCalls: () => headCalls }
+    }
+
+    it('re-reads, merges and retries after a lost precondition', async () => {
+        const local = doc([
+            node({ id: 'root', parentId: null, children: ['a', 'b'], lastModified: 0 }),
+            node({ id: 'a', text: 'A', lastModified: 0 }),
+            node({ id: 'b', text: 'Local B', lastModified: 200 })
+        ])
+        const remote = doc([
+            node({ id: 'root', parentId: null, children: ['a', 'b'], lastModified: 0 }),
+            node({ id: 'a', text: 'Remote A', lastModified: 200 }),
+            node({ id: 'b', text: 'B', lastModified: 0 })
+        ])
+        loadLocal(local)
+        setSyncHead('h1')
+        const fake = staleStore(remote, ['h1', 'h2'])
+        setRemoteStore(fake.store)
+
+        const outcome = await syncOnce({ doc: local, attempt: createRemoteSyncAttempt() })
+
+        assertEqual(outcome.kind, 'merged', 'the retry completed through the merge path')
+        assertEqual((outcome as any).pushed, true, 'the merged document was pushed')
+        assertEqual(fake.writes.length, 2, 'initial stale upload + one merged upload')
+        assertEqual(fake.writes[1].nodes.find(n => n.id === 'a')?.text, 'Remote A', 'remote edit merged')
+        assertEqual(fake.writes[1].nodes.find(n => n.id === 'b')?.text, 'Local B', 'local edit kept')
+        assertEqual(outline.get('a')!.peek().text, 'Remote A', 'merged document applied locally')
+        assertEqual(getLastSyncHead(), 'h3', 'new head from the successful retry adopted')
+        assertEqual(syncStatus.peek(), 'synced', 'status settles on synced')
+    })
+
+    it('surfaces a real merge conflict discovered on the retry', async () => {
+        const local = doc([
+            node({ id: 'root', parentId: null, children: ['a'], lastModified: 0 }),
+            node({ id: 'a', text: 'Local', lastModified: 200 })
+        ])
+        const remote = doc([
+            node({ id: 'root', parentId: null, children: ['a'], lastModified: 0 }),
+            node({ id: 'a', text: 'Remote', lastModified: 200 })
+        ])
+        loadLocal(local)
+        setSyncHead('h1')
+        const fake = staleStore(remote, ['h1', 'h2'])
+        setRemoteStore(fake.store)
+
+        const outcome = await syncOnce({ doc: local, attempt: createRemoteSyncAttempt() })
+
+        assertEqual(outcome.kind, 'conflict', 'a same-field clash opens the conflict flow')
+        assertEqual(fake.writes.length, 1, 'nothing is overwritten after the conflict')
+        assertEqual(pendingConflicts.peek().length, 1, 'conflict published')
+        assertEqual(pendingConflicts.peek()[0].field, 'text', 'conflict field')
+    })
+
+    it('bounds retries and surfaces a persistent stale-write as failed', async () => {
+        const fake = staleStore(LOCAL, [null], 99)
+        setRemoteStore(fake.store)
+
+        const outcome = await syncOnce({ doc: LOCAL, attempt: createRemoteSyncAttempt() })
+
+        assertEqual(outcome.kind, 'failed', 'retries exhausted')
+        assert((outcome as any).error instanceof StoreError, 'typed error kept')
+        assertEqual((outcome as any).error.code, 'stale-write', 'stale error code')
+        assertEqual(fake.writes.length, 3, 'initial attempt + two retries')
+        assertEqual(syncStatus.peek(), 'error', 'failure surfaced')
+    })
+})
+
 describe('syncOnce — store ownership', () => {
 
     it('exposes the injected store and clears it on teardown', () => {

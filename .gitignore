@@ -4,6 +4,7 @@ playwright-report/
 dist/
 .env
 source/index.html.bak
+scripts/trailbase/guest/target/
 
 # detail of the security items that must not be public while open
 docs/review/private/
