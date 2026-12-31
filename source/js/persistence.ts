@@ -6,7 +6,7 @@ import {
 import outline, { MODEL_VERSION } from "./outline.js"
 import { codecStore, jsonCodec, vmdCodec } from './docCodec.js'
 import type { OutlineDoc } from './model.js'
-import { createKeySession, encrypted } from './encryptedStore.js'
+import { createKeySession, encrypted, encryptedVGB1 } from './encryptedStore.js'
 import { slotRaw } from './localStore.js'
 import { fileStore } from './fileStore.js'
 import { fileHandleStore } from './fileHandles.js'
@@ -88,8 +88,9 @@ function assertNewPassphrase(passphrase: string) {
 //   Local   = codecStore(jsonCodec, encrypted(slotRaw(store.data), keySession))
 //   File    = codecStore(vmdCodec, fileStore(handle))
 //   Memory  = the live outline (no store instance; docs §4.6)
-//   Remote  = codecStore(jsonCodec, cached(encrypted(raw), encrypted(slotRaw)))
-//             -- one shared KeySession for the server row and the local cache
+//   Remote  = codecStore(jsonCodec, cached(primary, encrypted(slotRaw)))
+//             where primary is TrailBase's binary VGB1 endpoint store or
+//             Supabase's v2 encrypted store; one shared KeySession throughout
 const keySession = createKeySession()
 
 const localDataStore = codecStore(jsonCodec, encrypted(slotRaw(store.data, noteSlotChars), keySession))
@@ -135,10 +136,14 @@ let remoteCacheStore: DocStore | null = null          // the local cache side, d
 let remoteCacheHeadSeen: string | null = null        // last cache head this tab observed
 
 async function buildRemoteStore(): Promise<DocStore> {
-  const { raw } = await backend()
-  // Composition (docs §5): codec over cached-over-encrypted - the crypto
-  // decorator stays codec-blind and the slot/row bytes are unchanged.
-  const primary = encrypted(raw, keySession)
+  const resolved = await backend()
+  // Composition (docs §5): codec over cached-over-encrypted. TrailBase uses the
+  // binary VGB1 decorator over its document endpoint; Supabase keeps the v2
+  // text decorator over its RawStore. The offline cache is always v2 text in
+  // the local slot, sharing this KeySession.
+  const primary = resolved.documentRaw
+    ? encryptedVGB1(resolved.documentRaw, keySession)
+    : encrypted(resolved.raw, keySession)
   const cache = encrypted(slotRaw(store.data, noteSlotChars), keySession)
   const cacheDoc = codecStore(jsonCodec, cache)
   remoteCacheStore = cacheDoc
@@ -938,6 +943,10 @@ export default {
 
     const remote = await buildRemoteStore()
     setRemoteStore(remote)
+    // The reset overwrites the current document on purpose: observe the
+    // current revision first so the endpoint's conditional write replaces it
+    // instead of failing as a duplicate create.
+    await remote.head?.()
     // Rotation is the session's job: a fresh salt and the new passphrase become
     // active and the write re-encrypts both copies (docs §6.7).
     keySession.rotate(newPassphrase)
@@ -1021,7 +1030,9 @@ export default {
     await biometrics.forget().catch(() => { })
     sessionState.value = 'locked'
 
-    await getRemoteStore()?.clear() ?? await remoteSync.deleteOutline()
+    const remote = getRemoteStore()
+    if (remote) await remote.clear()
+    else await remoteSync.deleteOutline()
 
     // §4.5 step 4: remove the auth record itself when the backend supports
     // self-service deletion (TrailBase does; Supabase does not — its auth

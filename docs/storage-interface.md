@@ -5,6 +5,13 @@ Scope: persistence/sync internals, the documented data-06 and sync-01 behaviour
   fixes, and the TrailBase backend. TrailBase on the serving origin is the
   default; Supabase remains the static-deployment fallback.
 
+> Prototype update (2026-12-31): TrailBase Remote now uses the custom binary
+> document endpoint through `BinaryRawStore` + `encryptedVGB1` (with a
+> read-through legacy `outlines` fallback and `stale-write` retry in
+> `syncEngine`). The v2 text composition described below still applies to
+> Local, Supabase, the offline cache, and the legacy fallback; see
+> [`trailbase-wasm-backend-proposal.md`](./trailbase-wasm-backend-proposal.md) §11.
+
 ---
 
 ## 1. Goals and non-goals
@@ -543,7 +550,7 @@ step (SPEC MULTI-TAB EDITING).
 | File | `codecStore(vmdCodec, fileStore(handle))` | plain `.vmd` bytes | `file.lastModified` |
 | Local | `codecStore(jsonCodec, encrypted(slotRaw('vmd_data_enc'), session))` | `salt\|v2:600000:…` in slot | content hash of slot |
 | Remote (Supabase) | `codecStore(jsonCodec, cached(encrypted(supabaseRaw(client), session), encrypted(slotRaw('vmd_data_enc'), session)))` + Supabase `AuthProvider` | `outlines` row (`salt`, `data`, `updated_at`) — **unchanged schema**; local cache slot | `updated_at` |
-| Remote (TrailBase — the default) | `codecStore(jsonCodec, cached(encrypted(trailbaseRaw(config), session), encrypted(slotRaw('vmd_data_enc'), session)))` + TrailBase `AuthProvider` | `outlines` STRICT table row (uuid owner column referencing `_user(id)`); local cache slot | `updated_at` |
+| Remote (TrailBase — the default) | `codecStore(jsonCodec, cached(encryptedVGB1(trailbaseDocumentRaw(config, trailbaseRaw(config)), session), encrypted(slotRaw('vmd_data_enc'), session)))` + TrailBase `AuthProvider` | `vg_documents` STRICT table row (owner UUID, revision, opaque VGB1 BLOB); legacy `outlines` row read as fallback until upgraded; local v2 cache slot | server `revision` (ETag) |
 | User-defined (future) | any `RawStore` from the built-in registry | adapter-defined | adapter-defined |
 
 Notes:
@@ -806,6 +813,7 @@ The seam is guarded by the unit suites in `tests/unit/suites/`:
 - `merge.test.ts` — auto-merge same-node different-field, conflict same-field,
   baseline semantics via per-node `lastModified`, pureness (no store calls
   inside merge).
+- `trailbaseDocument.test.ts` — VGB1 endpoint transport, CAS/stale-write handling, legacy `outlines` read fallback and encrypted round-trips.
 - `supabaseBackend.test.ts` / `trailbaseBackend.test.ts` — adapter mapping
   (PGRST116 → not-found, etc.) with a fake client; auth adapter (`deleteUser`
   absent on Supabase, present on TrailBase); `upsert` sources the uid from

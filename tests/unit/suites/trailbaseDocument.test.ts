@@ -11,8 +11,8 @@ import {
 } from '../../../source/js/trailbaseDocument.js'
 import { encryptedVGB1, createKeySession } from '../../../source/js/encryptedStore.js'
 import { codecStore, jsonCodec } from '../../../source/js/docCodec.js'
-import { encryptVGB1, decryptVGB1 } from '../../../source/js/crypto2.js'
-import { StoreError } from '../../../source/js/storage.js'
+import { encrypt, encryptVGB1, decryptVGB1, generateSalt, getVGB1Salt } from '../../../source/js/crypto2.js'
+import { StoreError, type RawRecord, type RawStore } from '../../../source/js/storage.js'
 import { store } from '../../../source/js/utils.js'
 import { assert, assertEqual } from '../testing.js'
 
@@ -353,6 +353,83 @@ describe('trailbaseDocumentRaw — endpoint transport', () => {
             const persisted = JSON.parse(store.backendSession.get()!)
             assertEqual(persisted.tokens.auth_token, 'fresh-token', 'auth token persisted')
             assertEqual(persisted.tokens.refresh_token, 'ref-2', 'refresh token persisted')
+        } finally {
+            fetcher.restore()
+            store.backendSession.del()
+        }
+    })
+})
+
+describe('trailbaseDocumentRaw — legacy outlines compatibility', () => {
+
+    function legacyStore(initial: RawRecord | null): RawStore & { record: RawRecord | null; clears: number } {
+        const legacy = {
+            record: initial,
+            clears: 0,
+            capabilities: {
+                durable: 'always' as const,
+                encrypted: false,
+                authenticated: true,
+                changeDetection: true,
+                available: true
+            },
+            async readRaw() { return legacy.record },
+            async writeRaw(record: RawRecord) { legacy.record = record; return 'legacy-token' },
+            async clearRaw() { legacy.clears++; legacy.record = null },
+            async exists() { return legacy.record !== null },
+            async head() { return legacy.record?.updatedAt ?? null }
+        }
+        return legacy
+    }
+
+    it('reads and upgrades a pre-endpoint outlines row without losing the document', async () => {
+        seedSession()
+        const plaintext = JSON.stringify({ modelVersion: 'v1', dataVersion: 1, nodes: [{ id: 'root', children: [] }] })
+        const salt = generateSalt()
+        const v2 = await encrypt(plaintext, 'legacy-pass-123', salt)
+        const legacy = legacyStore({ data: v2, salt, updatedAt: 'legacy-ts-1' })
+        const endpoint = documentServer()
+        const fetcher = installFetch((call) => endpoint.response(call))
+        try {
+            const raw = trailbaseDocumentRaw(CONFIG, legacy)
+            assertEqual(await raw.exists(), true, 'exists includes the legacy row')
+            assertEqual(await raw.head!(), 'legacy-ts-1', 'head falls back to legacy timestamp')
+            const record = await raw.readRaw()
+            assert(record !== null, 'legacy row reads as a binary record')
+            assertEqual(getVGB1Salt(record!.data), salt, 'salt carried into VGB1')
+            assertEqual(await decryptVGB1(record!.data, 'legacy-pass-123'), plaintext, 'legacy plaintext preserved')
+            assertEqual(legacy.clears, 0, 'reading does not delete the legacy row')
+
+            const token = await raw.writeRaw({ data: record!.data })
+            assertEqual(token, '"r1"', 'first endpoint write creates revision 1')
+            assertEqual(endpoint.stored!.revision, 1, 'endpoint now authoritative')
+            assertEqual(legacy.clears, 1, 'legacy row cleaned up after the endpoint write')
+            assert(legacy.record === null, 'legacy row removed')
+        } finally {
+            fetcher.restore()
+            store.backendSession.del()
+        }
+    })
+
+    it('maps a corrupt legacy row and clears both stores on purge', async () => {
+        seedSession()
+        const legacy = legacyStore({ data: 'not-a-v2-envelope', salt: generateSalt(), updatedAt: 'ts' })
+        const endpoint = documentServer()
+        const fetcher = installFetch((call) => endpoint.response(call))
+        try {
+            const raw = trailbaseDocumentRaw(CONFIG, legacy)
+            await expectStoreError(() => raw.readRaw(), 'corrupt-data', 'bad legacy envelope')
+
+            // When the endpoint has a document, the legacy row is ignored.
+            endpoint.put(1, PAYLOAD_A)
+            legacy.record = { data: 'ignored', salt: 'x', updatedAt: 'ts' }
+            const record = await raw.readRaw()
+            assert(bytesEqual(record!.data, PAYLOAD_A), 'endpoint document wins')
+
+            endpoint.put(1, PAYLOAD_A)
+            await raw.clearRaw()
+            assertEqual(endpoint.stored, null, 'endpoint cleared')
+            assertEqual(legacy.record, null, 'legacy cleared too')
         } finally {
             fetcher.restore()
             store.backendSession.del()

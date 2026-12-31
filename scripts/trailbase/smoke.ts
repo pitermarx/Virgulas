@@ -1,7 +1,9 @@
 // Smoke test against a local TrailBase (scripts/trailbase/compose.yml).
-// Exercises the exact request shapes `source/js/trailbaseBackend.ts` uses:
+// Exercises the legacy `outlines` record API kept as the read fallback for
+// pre-endpoint rows (`source/js/trailbaseBackend.ts`):
 // register → (email verification via Mailpit) → login → record
-// create/list/patch/clear, including the ACL owner check.
+// create/list/patch/clear, including the ACL owner check. The binary document
+// endpoint has its own smoke test in scripts/trailbase/smoke-endpoint.ts.
 //
 // Usage: bun scripts/trailbase/smoke.ts [base-url] [email]
 import { $ } from 'bun'

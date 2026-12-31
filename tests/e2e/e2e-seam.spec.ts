@@ -26,6 +26,7 @@ test('the e2e introspection seam is populated only in the test build', async ({ 
     expect(seam.sort()).toEqual([
         'currentSearchMatchId',
         'decrypt',
+        'decryptVGB1',
         'encrypt',
         'generateSalt',
         'getFirstClosedParent',

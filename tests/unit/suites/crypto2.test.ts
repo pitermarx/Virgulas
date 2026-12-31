@@ -7,6 +7,7 @@ import {
     encryptVGB1,
     decryptVGB1,
     getVGB1Salt,
+    v2EnvelopeToVGB1,
     VGB1_HEADER_LEN,
     VGB1_MIN_ENVELOPE_BYTES,
     getEnvelopeIterations,
@@ -442,5 +443,29 @@ describe('VGB1 binary envelope', () => {
       try { await decryptVGB1(envelope, 'decompress-pass') } catch (caught) { error = caught }
       finally { Object.defineProperty(globalThis, 'DecompressionStream', { configurable: true, value: original }) }
       assert(error instanceof UnsupportedBrowserError, 'missing DecompressionStream')
+  })
+
+  it('repackages a legacy v2 envelope into VGB1 without re-encrypting', async () => {
+      const text = 'legacy v2 payload'
+      const passphrase = 'legacy-pass-123'
+      const salt = generateSalt()
+      const v2 = await encrypt(text, passphrase, salt, 310000)
+      const vgb1 = v2EnvelopeToVGB1(v2, salt)
+      assertEqual(String.fromCharCode(vgb1[0], vgb1[1], vgb1[2], vgb1[3]), 'VGB1', 'magic')
+      assertEqual(new DataView(vgb1.buffer, vgb1.byteOffset, VGB1_HEADER_LEN).getUint32(8, false), 310000, 'preserves iterations')
+      assertEqual(getVGB1Salt(vgb1), salt, 'preserves salt')
+      assertEqual(await decryptVGB1(vgb1, passphrase), text, 'same plaintext decrypts under VGB1')
+      assertEqual(vgb1.length, 28 + atob(v2.split(':')[2]).length, 'same ciphertext bytes, no IV copied twice')
+  })
+
+  it('v2-to-VGB1 conversion rejects bad envelopes and salts', async () => {
+      const salt = generateSalt()
+      const v2 = await encrypt('x', 'pass-1234567', salt)
+      let envelopeError: unknown
+      try { v2EnvelopeToVGB1('not an envelope', salt) } catch (caught) { envelopeError = caught }
+      assert(envelopeError instanceof CorruptEnvelopeError, 'bad envelope')
+      let saltError: unknown
+      try { v2EnvelopeToVGB1(v2, 'bad-salt') } catch (caught) { saltError = caught }
+      assert(saltError instanceof CorruptEnvelopeError, 'bad salt')
   })
 })

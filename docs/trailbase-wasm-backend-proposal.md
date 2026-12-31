@@ -511,8 +511,18 @@ Phase 1 has started with the Rust guest isolated from the app's shipped Remote p
   decorator against the contract suite, and `trailbaseDocument.test.ts` (binary transport, CAS,
   412 recovery, refresh/retry, error mapping, encrypted document round-trip, remote-rekey
   detection). The app still uses the existing `outlines` adapter; no cutover has happened.
-- Still to do before this is a candidate for cutover: legacy `outlines` read-upgrade, wiring the
-  endpoint adapter into `persistence.ts`/`sync.ts` with `stale-write` retry in `syncEngine`,
-  production Cargo/Docker CI validation, benchmark gates against the current TrailBase record
-  path, SPEC/README/CI changes, and the Supabase-removal/migration phase. The protocol cap in this
-  prototype uses the existing strict `< 5 MiB` payload limit pending open decision 3.
+- The endpoint is wired into the TrailBase Remote path: `sync.ts` resolves the endpoint adapter
+  (with the legacy `trailbaseRaw` as read fallback) and `persistence.ts` composes
+  `encryptedVGB1(...)` as the Remote primary while the offline cache stays v2 text; Supabase keeps
+  its existing path. `trailbaseDocument.ts` reads and repackages a legacy `outlines` v2 row when
+  the endpoint has no document and clears that row after the first successful endpoint write
+  (best-effort). `syncEngine.ts` treats `StoreError('stale-write')` as a lost revision race: it
+  re-enters the pull-before-push step (bounded to two retries), so the next head probe observes
+  the winning revision and the standard merge/conflict path runs before another upload. The
+  integration TrailBase mock and browser journeys now drive the binary endpoint, including a
+  simulated stale-write race; unit suites cover the codec, fallback and retry paths.
+- Still to do before this is a candidate for complete cutover: production Cargo/Docker CI
+  validation, benchmark gates against the current TrailBase record path, SPEC/README/CI changes,
+  the Supabase-removal/migration phase, and cleanup of stale legacy rows beyond the best-effort
+  post-save clear. The protocol cap in this prototype uses the existing strict `< 5 MiB` payload
+  limit pending open decision 3.

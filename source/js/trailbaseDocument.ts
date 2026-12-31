@@ -17,8 +17,10 @@ import {
     StoreError,
     type BackendConfig,
     type BinaryRawRecord,
-    type BinaryRawStore
+    type BinaryRawStore,
+    type RawStore
 } from './storage.js'
+import { v2EnvelopeToVGB1 } from './crypto2.js'
 import {
     authedFetchBytes,
     mapTrailbaseError,
@@ -60,10 +62,46 @@ function requireHeadToken(response: TrailbaseBytesResponse, operation: string): 
     return token
 }
 
-export function trailbaseDocumentRaw(config: BackendConfig): BinaryRawStore {
+export function trailbaseDocumentRaw(config: BackendConfig, legacy?: RawStore): BinaryRawStore {
     // undefined = nothing observed yet (a write is therefore a create attempt);
     // null = observed absent (also a create); string = the ETag to require.
     let observedHead: string | null | undefined = undefined
+    // Set once a pre-endpoint `outlines` row is actually seen; lets a successful
+    // endpoint write remove that legacy row best-effort without touching the
+    // records API on normal saves.
+    let legacyObserved = false
+
+    async function cleanupLegacy(): Promise<void> {
+        if (!legacy || !legacyObserved) return
+        try {
+            await legacy.clearRaw()
+            legacyObserved = false
+        } catch {
+            // The endpoint is now authoritative; leave the flag set so a later
+            // clear/save can retry the cleanup without failing the save.
+        }
+    }
+
+    async function readLegacy(): Promise<BinaryRawRecord | null> {
+        if (!legacy) return null
+        const record = await legacy.readRaw()
+        if (!record?.data) return null
+        legacyObserved = true
+        if (!record.salt) {
+            throw new StoreError(
+                'corrupt-data',
+                'The legacy document row is missing its salt.'
+            )
+        }
+        try {
+            return {
+                data: v2EnvelopeToVGB1(record.data, record.salt),
+                updatedAt: record.updatedAt
+            }
+        } catch (error) {
+            throw new StoreError('corrupt-data', 'The legacy document envelope is invalid.', error)
+        }
+    }
 
     return {
         capabilities: {
@@ -77,7 +115,12 @@ export function trailbaseDocumentRaw(config: BackendConfig): BinaryRawStore {
         async exists(): Promise<boolean> {
             const response = await authedFetchBytes(config, DOCUMENT_META_PATH, { method: 'GET' })
             if (response.status === 200) return true
-            if (response.status === 404) return false
+            if (response.status === 404) {
+                if (!legacy) return false
+                const exists = await legacy.exists()
+                if (exists) legacyObserved = true
+                return exists
+            }
             throw endpointError(response)
         },
 
@@ -85,7 +128,10 @@ export function trailbaseDocumentRaw(config: BackendConfig): BinaryRawStore {
             const response = await authedFetchBytes(config, DOCUMENT_META_PATH, { method: 'GET' })
             if (response.status === 404) {
                 observedHead = null
-                return null
+                if (!legacy) return null
+                const token = (await legacy.head?.()) ?? null
+                if (token) legacyObserved = true
+                return token
             }
             if (response.status !== 200) throw endpointError(response)
             const token = requireHeadToken(response, 'meta')
@@ -96,8 +142,10 @@ export function trailbaseDocumentRaw(config: BackendConfig): BinaryRawStore {
         async readRaw(): Promise<BinaryRawRecord | null> {
             const response = await authedFetchBytes(config, DOCUMENT_ENDPOINT_PATH, { method: 'GET' })
             if (response.status === 404) {
+                // Pre-endpoint TrailBase rows live in `outlines` as v2 text. Read
+                // and repackage one once; the next save creates the VGB1 row.
                 observedHead = null
-                return null
+                return readLegacy()
             }
             if (response.status !== 200) throw endpointError(response)
             const token = requireHeadToken(response, 'read')
@@ -124,16 +172,20 @@ export function trailbaseDocumentRaw(config: BackendConfig): BinaryRawStore {
             if (response.status !== 200) throw endpointError(response)
             const token = requireHeadToken(response, 'write')
             observedHead = token
+            await cleanupLegacy()
             return token
         },
 
         async clearRaw(): Promise<void> {
             const response = await authedFetchBytes(config, DOCUMENT_ENDPOINT_PATH, { method: 'DELETE' })
-            if (response.status === 200 || response.status === 204 || response.status === 404) {
-                observedHead = null
-                return
+            if (response.status !== 200 && response.status !== 204 && response.status !== 404) {
+                throw endpointError(response)
             }
-            throw endpointError(response)
+            observedHead = null
+            if (legacy) {
+                await legacy.clearRaw()
+                legacyObserved = false
+            }
         }
     }
 }

@@ -430,6 +430,29 @@ export function getVGB1Salt(payload: Uint8Array): string {
 }
 
 /**
+ * Repackages a legacy v2 text envelope plus its salt into a VGB1 binary
+ * envelope without decrypting or re-encrypting. Used to read a pre-endpoint
+ * `outlines` row through the binary VGB1 path; the first subsequent save
+ * writes the VGB1 form to the document endpoint.
+ */
+export function v2EnvelopeToVGB1(envelope: string, salt: string): Uint8Array {
+    const { iterations, combined } = parseEnvelope(envelope)
+    const saltBytes = decodeSaltBase64(salt)
+    // combined = IV(12) || ciphertext||tag; VGB1 places it at offset 28 after
+    // the magic/version/flags/KDF/iterations/salt fields.
+    const bytes = new Uint8Array(28 + combined.length)
+    for (let i = 0; i < VGB1_MAGIC.length; i++) bytes[i] = VGB1_MAGIC[i]
+    bytes[4] = VGB1_VERSION
+    bytes[5] = VGB1_FLAG_GZIP
+    bytes[6] = VGB1_KDF_PBKDF2_SHA256
+    bytes[7] = 0
+    new DataView(bytes.buffer).setUint32(8, iterations, false)
+    bytes.set(saltBytes, 12)
+    bytes.set(combined, 28)
+    return bytes
+}
+
+/**
  * Encrypts text into the binary VGB1 envelope: 40-byte header + raw AES-GCM
  * ciphertext/tag. Plaintext is gzipped text, same as v2. The salt lives inside
  * the header so the remote record has no separate salt column.

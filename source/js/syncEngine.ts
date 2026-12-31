@@ -388,7 +388,31 @@ export function syncOnce(step: SyncStep): Promise<SyncOutcome> {
     }))
 }
 
+type SyncStepOutcome = SyncOutcome | { kind: 'stale-write'; error: StoreError }
+
+/** A lost precondition is retried by re-entering the pull-before-push step:
+ * the adapter kept its old expected revision, so the next head() observes the
+ * winning revision and forces a fresh read/merge before the next upload. */
+const MAX_STALE_WRITE_RETRIES = 2
+
+function isStaleWrite(error: unknown): error is StoreError {
+    return error instanceof StoreError && error.code === 'stale-write'
+}
+
 async function runSyncStep(step: SyncStep): Promise<SyncOutcome> {
+    for (let retry = 0; ; retry++) {
+        const outcome = await runSyncStepAttempt(step)
+        if (outcome.kind !== 'stale-write') return outcome
+        if (retry >= MAX_STALE_WRITE_RETRIES) {
+            handleSyncFailure(outcome.error)
+            return { kind: 'failed', error: outcome.error }
+        }
+        log(`[Sync] stale write (attempt ${retry + 1}/${MAX_STALE_WRITE_RETRIES + 1}); re-reading remote before retry`)
+        syncStatus.value = 'syncing'
+    }
+}
+
+async function runSyncStepAttempt(step: SyncStep): Promise<SyncStepOutcome> {
     let { doc } = step
     const { attempt } = step
     const remote = remoteStore
@@ -489,6 +513,7 @@ async function runSyncStep(step: SyncStep): Promise<SyncOutcome> {
         return { kind: 'pushed' }
     } catch (error) {
         if (attempt.epoch !== localWriteEpoch.peek()) return { kind: 'skipped', reason: 'stale' }
+        if (isStaleWrite(error)) return { kind: 'stale-write', error }
         handleSyncFailure(error)
         return { kind: 'failed', error }
     }
