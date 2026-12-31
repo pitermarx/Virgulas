@@ -1,8 +1,8 @@
 # TrailBase WASM backend and compact wire format — proposal
 
-Status: **proposal with the Phase 1 backend prototype started** (§11). The endpoint is
-not wired into the app yet and `docs/SPEC.vmd` is unchanged; the existing Remote path remains
-the shipped path.
+Status: **proposal with the Phase 1 prototype wired into the branch's TrailBase Remote path and
+the Phase 2 benchmark gates passed** (§11). `docs/SPEC.vmd` is unchanged and the Phase 3 cutover
+has not happened; Supabase remains the static-hosting fallback.
 
 Date: 2026-12-30
 
@@ -522,7 +522,40 @@ Phase 1 has started with the Rust guest isolated from the app's shipped Remote p
   integration TrailBase mock and browser journeys now drive the binary endpoint, including a
   simulated stale-write race; unit suites cover the codec, fallback and retry paths.
 - Still to do before this is a candidate for complete cutover: production Cargo/Docker CI
-  validation, benchmark gates against the current TrailBase record path, SPEC/README/CI changes,
-  the Supabase-removal/migration phase, and cleanup of stale legacy rows beyond the best-effort
-  post-save clear. The protocol cap in this prototype uses the existing strict `< 5 MiB` payload
-  limit pending open decision 3.
+  validation, SPEC/README/CI changes, the Supabase-removal/migration phase, and cleanup of stale
+  legacy rows beyond the best-effort post-save clear. The protocol cap in this prototype uses the
+  existing strict `< 5 MiB` payload limit pending open decision 3.
+
+### Phase 2 benchmark gate (measured 2026-12-31)
+
+`scripts/trailbase/benchmark-endpoint.ts` runs the same generated 1k/5k/20k-node fixtures through
+the app's real adapters (`trailbaseRaw` + `encrypted` v2 vs `trailbaseDocumentRaw` +
+`encryptedVGB1`) against a real TrailBase **0.36.3** server with both the legacy `outlines`
+record API and the VGB1 document endpoint enabled (test depot, anonymous sign-in, loopback HTTP).
+Byte counts cover HTTP request/response lines, headers and bodies at the fetch boundary; latency
+is measured in a separate pass without byte-reading instrumentation. The fixture is a
+deterministic outline with sections, tasks, descriptions and timestamps; gzip keeps the stored
+VGB1 payloads at ~45 KiB / ~219 KiB / ~876 KiB for the 1k / 5k / 20k nodes (JSON 207 KiB /
+1.03 MiB / 4.14 MiB).
+
+| Nodes | Poll response bytes (legacy → endpoint) | Full load response body (legacy → endpoint) | Save transfer total (legacy → endpoint) | Save p50/p95 ms (legacy → endpoint) | Warm load p50/p95 ms (legacy → endpoint) | Cold unlock p50/p95 ms (legacy → endpoint) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 59,731 → 163 B (0 B body) | 59,638 → 44,596 B (-25.2%) | 120,254 → 45,804 B (-61.9%) | 16.71/28.22 → 12.84/20.61 | 9.08/16.46 → 4.89/15.13 | 178.33/221.25 → 170.59/178.86 |
+| 5,000 | 292,628 → 164 B (0 B body) | 292,526 → 219,262 B (-25.0%) | 586,023 → 220,471 B (-62.4%) | 64.80/97.47 → 39.86/48.17 | 33.62/50.67 → 15.85/26.95 | 204.36/207.00 → 190.42/197.43 |
+| 20,000 | 1,168,985 → 164 B (0 B body) | 1,168,878 → 876,524 B (-25.0%) | 2,338,732 → 877,733 B (-62.5%) | 244.01/362.78 → 168.70/204.40 | 132.98/170.47 → 52.89/62.51 | 292.57/315.09 → 230.88/241.28 |
+
+The save path breakdown confirms the mechanism: legacy performs `GET
+/api/records/v1/outlines?_limit=1` (full row) before `PATCH /outlines/:id` (JSON/base64 body),
+while the endpoint performs `GET /api/virgulas/v1/document/meta` (empty body, 164 B response
+including headers) before a conditional binary `PUT /api/virgulas/v1/document`. Client baseline
+on the 20k fixture: outline model load 204 ms, snapshot+serialize 10.9 ms, edit 0.013 ms per
+keystroke, retained heap delta ~65.6 MiB (backend-independent; DOM render and keyboard journeys
+remain covered by the Playwright e2e suite). Samples: 20 saves, 25 polls, 15 warm loads, 5 cold
+unlocks (600k PBKDF2); single Windows ARM64 host on loopback, so absolute timings are indicative
+while byte counts and size independence are exact.
+
+All five Phase 2 gates pass: the unchanged poll response is document-independent and ≤ 512 bytes
+(164 B incl. headers, 0 B body); full-document wire payload is ≥ 20% smaller (25.0–25.2%);
+save transfer is 61.9–62.5% smaller; the save path removes the pre-save full download; and the
+render/keystroke client path is unchanged with no regression. The unit and e2e suites remain
+green.
