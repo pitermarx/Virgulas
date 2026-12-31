@@ -48,6 +48,20 @@ function kdfScale(): number {
 
 const ENVELOPE_PREFIX = 'v2'
 
+// VGB1 is the binary wire envelope (docs/trailbase-wasm-backend-proposal.md §5.3):
+// 40-byte header (magic, version, flags, KDF, iterations, salt, IV) followed by
+// the raw AES-GCM ciphertext + tag. The plaintext payload is the same gzipped
+// text the v2 envelope carries; only the representation changes.
+const VGB1_MAGIC = [0x56, 0x47, 0x42, 0x31] as const // "VGB1"
+const VGB1_VERSION = 1
+const VGB1_FLAG_GZIP = 1
+const VGB1_KDF_PBKDF2_SHA256 = 1
+const VGB1_SALT_LEN = 16
+const VGB1_IV_LEN = 12
+const VGB1_TAG_LEN = 16
+export const VGB1_HEADER_LEN = 40
+export const VGB1_MIN_ENVELOPE_BYTES = VGB1_HEADER_LEN + VGB1_TAG_LEN
+
 export class WrongPassphraseError extends Error {
     constructor() {
         super('Invalid passphrase.')
@@ -234,6 +248,39 @@ function parsePayload(payload: string): Uint8Array {
     }
 }
 
+function decodeSaltBase64(salt: string): Uint8Array {
+    try {
+        const decoded = fromBase64(String(salt ?? ''))
+        if (decoded.length !== VGB1_SALT_LEN) throw new CorruptEnvelopeError('Encrypted data has an invalid salt.')
+        return decoded
+    } catch (error) {
+        if (error instanceof CorruptEnvelopeError) throw error
+        throw new CorruptEnvelopeError('Encrypted data has an invalid salt.')
+    }
+}
+
+function requireCryptoSupport(): SubtleCrypto {
+    const subtle = typeof window === 'undefined' ? undefined : window.crypto?.subtle
+    if (!subtle
+        || typeof subtle.importKey !== 'function'
+        || typeof subtle.deriveKey !== 'function'
+        || typeof subtle.decrypt !== 'function'
+        || typeof CompressionStream !== 'function'
+        || typeof DecompressionStream !== 'function') {
+        throw new UnsupportedBrowserError()
+    }
+    return subtle
+}
+
+function validateWriterIterations(iterations: number): void {
+    if (iterations < MIN_ENVELOPE_ITERATIONS || iterations > MAX_ENVELOPE_ITERATIONS) {
+        throw new RangeError(`Iteration count ${iterations} is outside the supported range ${MIN_ENVELOPE_ITERATIONS}-${MAX_ENVELOPE_ITERATIONS}.`)
+    }
+    if (!Number.isInteger(iterations)) {
+        throw new RangeError(`Iteration count ${iterations} must be an integer.`)
+    }
+}
+
 function parseEnvelope(envelope: string): ParsedEnvelope {
     const value = String(envelope ?? '')
     const version = /^v(\d+):/.exec(value)
@@ -277,9 +324,7 @@ export function needsKdfUpgrade(envelope: string): boolean {
 async function encrypt(text: string, passphrase: string, salt: string, iterations: number = DEFAULT_ITERATIONS, scale: number = kdfScale()): Promise<string> {
     // The writer guard mirrors the reader guard in parseEnvelope: an envelope we
     // could not decrypt later must never be written in the first place.
-    if (iterations < MIN_ENVELOPE_ITERATIONS || iterations > MAX_ENVELOPE_ITERATIONS) {
-        throw new RangeError(`Iteration count ${iterations} is outside the supported range ${MIN_ENVELOPE_ITERATIONS}-${MAX_ENVELOPE_ITERATIONS}.`)
-    }
+    validateWriterIterations(iterations)
     const encodedText = await compress(text)
 
     const iv = window.crypto.getRandomValues(new Uint8Array(12))
@@ -301,23 +346,10 @@ async function encrypt(text: string, passphrase: string, salt: string, iteration
 
 // Decrypts a stored v2 envelope with AES-GCM-256. Returns decrypted text.
 async function decrypt(envelope: string, passphrase: string, salt: string): Promise<string> {
-    const subtle = typeof window === 'undefined' ? undefined : window.crypto?.subtle
-    if (!subtle
-        || typeof subtle.importKey !== 'function'
-        || typeof subtle.deriveKey !== 'function'
-        || typeof subtle.decrypt !== 'function'
-        || typeof CompressionStream !== 'function'
-        || typeof DecompressionStream !== 'function') {
-        throw new UnsupportedBrowserError()
-    }
+    const subtle = requireCryptoSupport()
 
     const { iterations, combined } = parseEnvelope(envelope)
-    try {
-        if (fromBase64(String(salt ?? '')).length !== 16) throw new CorruptEnvelopeError('Encrypted data has an invalid salt.')
-    } catch (error) {
-        if (error instanceof CorruptEnvelopeError) throw error
-        throw new CorruptEnvelopeError('Encrypted data has an invalid salt.')
-    }
+    decodeSaltBase64(salt)
 
     // Extract IV (first 12 bytes) and Ciphertext. parsePayload validates that
     // the ciphertext also contains the minimum AES-GCM authentication tag.
@@ -335,8 +367,128 @@ async function decrypt(envelope: string, passphrase: string, salt: string): Prom
     }
 
     try {
-        const decrypted = await window.crypto.subtle.decrypt(
+        const decrypted = await subtle.decrypt(
             { name: "AES-GCM", iv: iv },
+            key,
+            ciphertext
+        )
+        return await decompress(decrypted)
+    } catch (error) {
+        if (error instanceof CorruptEnvelopeError || error instanceof UnsupportedBrowserError) throw error
+        if ((error as { name?: string } | null)?.name === 'NotSupportedError') {
+            throw new UnsupportedBrowserError()
+        }
+        throw new WrongPassphraseError()
+    }
+}
+
+interface ParsedVGB1 {
+    iterations: number
+    salt: Uint8Array<ArrayBuffer>
+    iv: Uint8Array<ArrayBuffer>
+    ciphertext: Uint8Array<ArrayBuffer>
+}
+
+function copyVGB1Bytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+    const copy = new Uint8Array(bytes.length)
+    copy.set(bytes)
+    return copy
+}
+
+function parseVGB1(payload: Uint8Array): ParsedVGB1 {
+    if (!(payload instanceof Uint8Array) || payload.byteLength < VGB1_MIN_ENVELOPE_BYTES) {
+        throw new CorruptEnvelopeError('The encrypted document is too short to be a VGB1 envelope.')
+    }
+    for (let i = 0; i < VGB1_MAGIC.length; i++) {
+        if (payload[i] !== VGB1_MAGIC[i]) throw new CorruptEnvelopeError('The encrypted document is not a VGB1 envelope.')
+    }
+    if (payload[4] !== VGB1_VERSION) {
+        throw new UnsupportedVersionError(`Encrypted data uses unsupported envelope version ${payload[4]}. Reload the app to get the latest version.`)
+    }
+    if ((payload[5] & ~VGB1_FLAG_GZIP) !== 0) throw new CorruptEnvelopeError('The VGB1 envelope has invalid flags.')
+    if (payload[6] !== VGB1_KDF_PBKDF2_SHA256) throw new CorruptEnvelopeError('The VGB1 envelope uses an unsupported KDF.')
+    if (payload[7] !== 0) throw new CorruptEnvelopeError('The VGB1 envelope has a non-zero reserved byte.')
+
+    const view = new DataView(payload.buffer, payload.byteOffset, VGB1_HEADER_LEN)
+    const iterations = view.getUint32(8, false)
+    if (iterations < MIN_ENVELOPE_ITERATIONS || iterations > MAX_ENVELOPE_ITERATIONS) {
+        throw new CorruptEnvelopeError('The stored iteration count is outside the supported range.')
+    }
+
+    return {
+        iterations,
+        salt: copyVGB1Bytes(payload.subarray(12, 12 + VGB1_SALT_LEN)),
+        iv: copyVGB1Bytes(payload.subarray(28, 28 + VGB1_IV_LEN)),
+        ciphertext: copyVGB1Bytes(payload.subarray(VGB1_HEADER_LEN))
+    }
+}
+
+/** The base64 salt recorded in a valid VGB1 header. Throws a typed crypto
+ * corruption/version error when the header is not a supported envelope. */
+export function getVGB1Salt(payload: Uint8Array): string {
+    return toBase64(parseVGB1(payload).salt)
+}
+
+/**
+ * Encrypts text into the binary VGB1 envelope: 40-byte header + raw AES-GCM
+ * ciphertext/tag. Plaintext is gzipped text, same as v2. The salt lives inside
+ * the header so the remote record has no separate salt column.
+ */
+async function encryptVGB1(
+    text: string,
+    passphrase: string,
+    salt: string,
+    iterations: number = DEFAULT_ITERATIONS,
+    scale: number = kdfScale()
+): Promise<Uint8Array> {
+    validateWriterIterations(iterations)
+    const saltBytes = decodeSaltBase64(salt)
+    const encodedText = await compress(text)
+    const iv = window.crypto.getRandomValues(new Uint8Array(VGB1_IV_LEN))
+    const key = await getDerivedKey(passphrase, salt, iterations, scale)
+    const ciphertext = new Uint8Array(await window.crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        key,
+        encodedText
+    ))
+
+    const envelope = new Uint8Array(VGB1_HEADER_LEN + ciphertext.length)
+    for (let i = 0; i < VGB1_MAGIC.length; i++) envelope[i] = VGB1_MAGIC[i]
+    envelope[4] = VGB1_VERSION
+    envelope[5] = VGB1_FLAG_GZIP
+    envelope[6] = VGB1_KDF_PBKDF2_SHA256
+    envelope[7] = 0
+    new DataView(envelope.buffer).setUint32(8, iterations, false)
+    envelope.set(saltBytes, 12)
+    envelope.set(iv, 28)
+    envelope.set(ciphertext, VGB1_HEADER_LEN)
+    return envelope
+}
+
+/** Decrypts a binary VGB1 envelope with the passphrase. The salt is read from
+ * the envelope header; the caller need not know it separately. */
+async function decryptVGB1(
+    payload: Uint8Array,
+    passphrase: string,
+    scale: number = kdfScale()
+): Promise<string> {
+    const subtle = requireCryptoSupport()
+    const { iterations, salt, iv, ciphertext } = parseVGB1(payload)
+    const saltBase64 = toBase64(salt)
+
+    let key: CryptoKey
+    try {
+        key = await getDerivedKey(passphrase, saltBase64, iterations, scale)
+    } catch (error) {
+        if ((error as { name?: string } | null)?.name === 'NotSupportedError') {
+            throw new UnsupportedBrowserError()
+        }
+        throw error
+    }
+
+    try {
+        const decrypted = await subtle.decrypt(
+            { name: "AES-GCM", iv },
             key,
             ciphertext
         )
@@ -354,5 +506,7 @@ export {
     randomId,
     generateSalt,
     encrypt,
-    decrypt
+    decrypt,
+    encryptVGB1,
+    decryptVGB1
 }

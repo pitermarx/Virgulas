@@ -501,8 +501,18 @@ Phase 1 has started with the Rust guest isolated from the app's shipped Remote p
   returning 412 with the current ETag, two-user isolation, exact byte caps and idempotent DELETE.
   The release guest is about 570 KB and loaded in tens of milliseconds after its first compile
   on that machine (indicative only, not a production benchmark).
-- Still to do before this is a candidate for cutover: TypeScript `VGB1` codec in `crypto2.ts` and
-  the endpoint adapter with `stale-write` retry in `syncEngine`, legacy `outlines` read-upgrade,
+- The client half is started too: `crypto2.ts` has byte-oriented `encryptVGB1` / `decryptVGB1` /
+  `getVGB1Salt` (same gzip + AES-GCM-256 + PBKDF2 parameters as v2, 40-byte VGB1 header, salt
+  embedded); `encryptedStore.ts` has the matching `encryptedVGB1(raw, session)` decorator;
+  `trailbaseDocument.ts` is the `BinaryRawStore` adapter for the endpoint with conditional
+  create/update (`If-None-Match: *` / `If-Match`) and a typed `StoreError('stale-write')` on 412
+  that deliberately leaves the observed head unchanged; `trailbaseSession.ts` holds the shared
+  TrailBase session/refresh plumbing. Unit coverage: VGB1 codec cases in `crypto2.test.ts`, the
+  decorator against the contract suite, and `trailbaseDocument.test.ts` (binary transport, CAS,
+  412 recovery, refresh/retry, error mapping, encrypted document round-trip, remote-rekey
+  detection). The app still uses the existing `outlines` adapter; no cutover has happened.
+- Still to do before this is a candidate for cutover: legacy `outlines` read-upgrade, wiring the
+  endpoint adapter into `persistence.ts`/`sync.ts` with `stale-write` retry in `syncEngine`,
   production Cargo/Docker CI validation, benchmark gates against the current TrailBase record
   path, SPEC/README/CI changes, and the Supabase-removal/migration phase. The protocol cap in this
   prototype uses the existing strict `< 5 MiB` payload limit pending open decision 3.

@@ -497,9 +497,9 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   `mergeWithBase` (per-write tab merges), and `applyConflictResolutions` for the
   shared conflict dialog. No store I/O.
 - `storage.ts`:
-  Storage seam contracts (see `docs/storage-interface.md`): `DocStore`, `StringStore`, `RawStore`, `AuthProvider`, `StoreCapabilities`, and the two-channel `StoreError` taxonomy. Contracts only — adapters import this module, never the reverse.
+  Storage seam contracts (see `docs/storage-interface.md`): `DocStore`, `StringStore`, `RawStore`, `BinaryRawStore` (the VGB1 prototype's binary transport), `AuthProvider`, `StoreCapabilities`, and the two-channel `StoreError` taxonomy. Contracts only — adapters import this module, never the reverse.
 - `encryptedStore.ts`:
-  The crypto decorator: `encrypted(raw, session)` wraps a RawStore into a StringStore, and `KeySession` is the single in-memory retention point for the session passphrase (rotation, lock). All crypto goes through `crypto2.ts` (Rule 7).
+  The crypto decorators: `encrypted(raw, session)` wraps a RawStore into a StringStore, `encryptedVGB1(raw, session)` wraps a BinaryRawStore using the binary VGB1 envelope, and `KeySession` is the single in-memory retention point for the session passphrase (rotation, lock). All crypto goes through `crypto2.ts` (Rule 7).
 - `fileStore.ts`, `localStore.ts`:
   Built-in backend adapters: the File System Access `.vmd` handle store and the `store`-slot
   RawStore behind `vmd_data_enc` (`salt|envelope`, quota failures surface as `too-large`).
@@ -512,6 +512,10 @@ Use this as the default responsibility split. Keep files focused and avoid mixin
   Supabase RawStore + AuthProvider over `@supabase/supabase-js` (dynamic import preserved, `__TEST_HOOKS__` seam): row CRUD, `updated_at` head token, cached-session uid on the write path, PGRST116/401/transport error mapping (provider messages preserved), and the auth contract (deleteUser absent by design).
 - `trailbaseBackend.ts`:
   Pure-`fetch` RawStore + AuthProvider for TrailBase (the same-origin default): register/sign-in/reset/logout/delete, one 401 → refresh → retry, and `outlines` row CRUD. Because the records API has no column projection, its `exists` boot probe caches the listed record for the next `readRaw()` (boot probe → unlock); `head` stays uncached so a pull re-reads fresh.
+- `trailbaseSession.ts`:
+  Shared TrailBase session persistence (`store.backendSession`), JWT claims decoding, authenticated fetch with one 401/403 → refresh → retry cycle, and response/error parsing used by both TrailBase adapters. The binary response variant preserves headers and bytes for the document endpoint.
+- `trailbaseDocument.ts`:
+  Prototype `BinaryRawStore` adapter for the custom TrailBase WASM endpoint (`/api/virgulas/v1/document`): meta/read/write/delete over binary VGB1 bodies, ETag revisions with `If-Match`/`If-None-Match` CAS, and a typed `stale-write` error on 412. Not yet wired into `persistence.ts`/`sync.ts`; the shipped Remote path still uses `trailbaseBackend.ts`.
 - `cachedStore.ts`:
   The offline-cache decorator (§4.7): Remote = `codecStore(jsonCodec, cached(encrypted(raw), encrypted(slotRaw)))` — cache-first writes, network-only read fallback, exists-union, primary-only head and unlock.
 - `lockScreen.ts`:

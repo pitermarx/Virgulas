@@ -21,10 +21,13 @@ import {
     WrongPassphraseError,
     clearKeyCache,
     decrypt,
+    decryptVGB1,
     encrypt,
-    generateSalt
+    encryptVGB1,
+    generateSalt,
+    getVGB1Salt
 } from './crypto2.js'
-import { StoreError, type RawStore, type StringStore, type UnlockResult } from './storage.js'
+import { StoreError, type BinaryRawStore, type RawStore, type StringStore, type UnlockResult } from './storage.js'
 
 // ── KeySession ──────────────────────────────────────────────────────────────
 
@@ -120,6 +123,19 @@ function requireCredentials(session: KeySession): { passphrase: string; salt: st
     return credentials
 }
 
+function remoteRekeyedError(error: unknown, recordSalt: string | undefined, session: KeySession): StoreError | null {
+    if (error instanceof WrongPassphraseError
+        && recordSalt && session.activeSalt
+        && recordSalt !== session.activeSalt) {
+        return new StoreError(
+            'remote-rekeyed',
+            'The stored document was re-encrypted with a different passphrase (rotated on another device). Unlock with the new passphrase to continue.',
+            error
+        )
+    }
+    return null
+}
+
 // ── The decorator (§4.3) ─────────────────────────────────────────────────────
 
 /**
@@ -165,15 +181,8 @@ export function encrypted(raw: RawStore, session: KeySession): EncryptedStore {
                 // passphrase — the stale key must never silently win. Same-salt
                 // failures stay wrong-key (a legitimately different salt with
                 // the same passphrase still decrypts).
-                if (error instanceof WrongPassphraseError
-                    && record.salt && session.activeSalt
-                    && record.salt !== session.activeSalt) {
-                    throw new StoreError(
-                        'remote-rekeyed',
-                        'The stored document was re-encrypted with a different passphrase (rotated on another device). Unlock with the new passphrase to continue.',
-                        error
-                    )
-                }
+                const rekeyed = remoteRekeyedError(error, record.salt, session)
+                if (rekeyed) throw rekeyed
                 mapCryptoError(error)
             }
         },
@@ -214,6 +223,73 @@ export function encrypted(raw: RawStore, session: KeySession): EncryptedStore {
             try {
                 const text = await decrypt(record.data, passphrase, record.salt)
                 session.activate(passphrase, record.salt)
+                return { text, headToken: record.updatedAt ?? null }
+            } catch (error) {
+                mapCryptoError(error)
+            }
+        },
+
+        async lock() {
+            session.lock()
+        },
+
+        capabilities: { ...raw.capabilities, encrypted: true }
+    }
+}
+
+/**
+ * The VGB1 sibling of encrypted(): same StringStore/EncryptedStore lifecycle and
+ * key handling, but encrypts directly into the binary envelope and reads binary
+ * records. No base64 conversion or separate salt field is involved on the
+ * remote path; the salt lives in the VGB1 header.
+ */
+export function encryptedVGB1(raw: BinaryRawStore, session: KeySession): EncryptedStore {
+    return {
+        async read() {
+            requireCredentials(session)
+            const record = await raw.readRaw()
+            if (!record?.data || record.data.length === 0) return null
+            const credentials = session.activeCredentials()!
+            try {
+                return await decryptVGB1(record.data, credentials.passphrase)
+            } catch (error) {
+                if (error instanceof WrongPassphraseError) {
+                    let recordSalt: string | undefined
+                    try { recordSalt = getVGB1Salt(record.data) } catch { /* corrupt header: leave to mapping */ }
+                    const rekeyed = remoteRekeyedError(error, recordSalt, session)
+                    if (rekeyed) throw rekeyed
+                }
+                mapCryptoError(error)
+            }
+        },
+
+        async write(text) {
+            const credentials = requireCredentials(session)
+            const envelope = await encryptVGB1(text, credentials.passphrase, credentials.salt)
+            return raw.writeRaw({ data: envelope })
+        },
+
+        async clear() {
+            await raw.clearRaw()
+        },
+
+        exists() {
+            return raw.exists()
+        },
+
+        async head() {
+            return raw.head?.() ?? null
+        },
+
+        async unlock(passphrase) {
+            const record = await raw.readRaw()
+            if (!record?.data || record.data.length === 0) {
+                session.activate(passphrase, generateSalt())
+                return { text: null, headToken: null }
+            }
+            try {
+                const text = await decryptVGB1(record.data, passphrase)
+                session.activate(passphrase, getVGB1Salt(record.data))
                 return { text, headToken: record.updatedAt ?? null }
             } catch (error) {
                 mapCryptoError(error)

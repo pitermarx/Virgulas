@@ -4,6 +4,11 @@ import {
     generateSalt,
     encrypt,
     decrypt,
+    encryptVGB1,
+    decryptVGB1,
+    getVGB1Salt,
+    VGB1_HEADER_LEN,
+    VGB1_MIN_ENVELOPE_BYTES,
     getEnvelopeIterations,
     needsKdfUpgrade,
     DEFAULT_ITERATIONS,
@@ -303,5 +308,139 @@ describe('Failure behavior', () => {
       }
 
       assert(threw, 'Decrypt should fail when ciphertext integrity is broken')
+  })
+})
+
+describe('VGB1 binary envelope', () => {
+
+  it('lays out the fixed header and salt, then round-trips', async () => {
+      const text = 'Virgulas binary wire envelope'
+      const passphrase = 'vgb1-passphrase-123'
+      const salt = generateSalt()
+      const envelope = await encryptVGB1(text, passphrase, salt)
+
+      assert(envelope instanceof Uint8Array, 'encryptVGB1 returns bytes')
+      assertEqual(String.fromCharCode(envelope[0], envelope[1], envelope[2], envelope[3]), 'VGB1', 'magic')
+      assertEqual(envelope[4], 1, 'version')
+      assertEqual(envelope[5], 1, 'gzip flag')
+      assertEqual(envelope[6], 1, 'PBKDF2-HMAC-SHA256 KDF')
+      assertEqual(envelope[7], 0, 'reserved byte')
+      const view = new DataView(envelope.buffer, envelope.byteOffset, VGB1_HEADER_LEN)
+      assertEqual(view.getUint32(8, false), DEFAULT_ITERATIONS, 'big-endian iteration count')
+      assertEqual(getVGB1Salt(envelope), salt, 'embedded salt')
+      assert(envelope.length >= VGB1_MIN_ENVELOPE_BYTES, 'minimum envelope length')
+      assertEqual(await decryptVGB1(envelope, passphrase), text, 'round-trip')
+  })
+
+  it('round-trips empty, unicode, large and older-parameter payloads', async () => {
+      const passphrase = 'vgb1-multi-pass'
+      const salt = generateSalt()
+      const payloads = [
+          '',
+          'line 1\nline 2\nUnicode: çãé 🚀',
+          '0123456789abcdef'.repeat(20_000)
+      ]
+      for (const text of payloads) {
+          const envelope = await encryptVGB1(text, passphrase, salt)
+          assertEqual(await decryptVGB1(envelope, passphrase), text, `round-trip length ${text.length}`)
+      }
+      const legacy = await encryptVGB1('older parameters', passphrase, salt, 310000)
+      assertEqual(new DataView(legacy.buffer, legacy.byteOffset, VGB1_HEADER_LEN).getUint32(8, false), 310000, 'records its iterations')
+      assertEqual(await decryptVGB1(legacy, passphrase), 'older parameters', 'decrypts at recorded iterations')
+  })
+
+  it('uses a fresh IV for every envelope', async () => {
+      const passphrase = 'same-vgb1-pass'
+      const salt = generateSalt()
+      const a = await encryptVGB1('same-message', passphrase, salt)
+      const b = await encryptVGB1('same-message', passphrase, salt)
+      assert(a.length === b.length, 'same plaintext length')
+      assert(a.some((byte, index) => byte !== b[index]), 'ciphertexts differ')
+      assertEqual(await decryptVGB1(a, passphrase), 'same-message')
+      assertEqual(await decryptVGB1(b, passphrase), 'same-message')
+  })
+
+  it('classifies a wrong passphrase as an auth failure and a tampered salt/tag as wrong-key', async () => {
+      const passphrase = 'vgb1-wrong-pass'
+      const salt = generateSalt()
+      const envelope = await encryptVGB1('secret', passphrase, salt)
+      let wrongKey: unknown
+      try { await decryptVGB1(envelope, 'not-the-pass') } catch (error) { wrongKey = error }
+      assert(wrongKey instanceof WrongPassphraseError, 'wrong passphrase')
+
+      const tampered = envelope.slice()
+      tampered[tampered.length - 1] ^= 1
+      let tagError: unknown
+      try { await decryptVGB1(tampered, passphrase) } catch (error) { tagError = error }
+      assert(tagError instanceof WrongPassphraseError, 'tampered tag is an auth failure')
+
+      const saltTampered = envelope.slice()
+      saltTampered[12] ^= 1
+      let saltError: unknown
+      try { await decryptVGB1(saltTampered, passphrase) } catch (error) { saltError = error }
+      assert(saltError instanceof WrongPassphraseError, 'tampered salt derives a different key')
+  })
+
+  it('rejects malformed headers with typed corruption/version errors', async () => {
+      const envelope = await encryptVGB1('header checks', 'header-pass-123', generateSalt())
+      const cases: Array<[string, (bytes: Uint8Array) => void, new (...args: any[]) => Error]> = [
+          ['too short', bytes => { void bytes }, CorruptEnvelopeError],
+          ['bad magic', bytes => { bytes[0] = 0x58 }, CorruptEnvelopeError],
+          ['future version', bytes => { bytes[4] = 2 }, UnsupportedVersionError],
+          ['bad flags', bytes => { bytes[5] = 2 }, CorruptEnvelopeError],
+          ['bad KDF', bytes => { bytes[6] = 2 }, CorruptEnvelopeError],
+          ['reserved set', bytes => { bytes[7] = 1 }, CorruptEnvelopeError],
+          ['iterations low', bytes => { new DataView(bytes.buffer).setUint32(8, MIN_ENVELOPE_ITERATIONS - 1, false) }, CorruptEnvelopeError],
+          ['iterations high', bytes => { new DataView(bytes.buffer).setUint32(8, MAX_ENVELOPE_ITERATIONS + 1, false) }, CorruptEnvelopeError]
+      ]
+      for (const [label, mutate, expected] of cases) {
+          const bytes = label === 'too short' ? envelope.slice(0, VGB1_MIN_ENVELOPE_BYTES - 1) : envelope.slice()
+          mutate(bytes)
+          let error: unknown
+          try { await decryptVGB1(bytes, 'header-pass-123') } catch (caught) { error = caught }
+          assert(error instanceof expected, `${label}: typed error`)
+      }
+  })
+
+  it('rejects out-of-range envelope iterations before deriving a key', async () => {
+      const envelope = await encryptVGB1('guard', 'guard-pass-123', generateSalt())
+      new DataView(envelope.buffer).setUint32(8, MAX_ENVELOPE_ITERATIONS + 1, false)
+      const subtle = (window.crypto as unknown as Crypto).subtle
+      let derived = false
+      const originalImportKey = subtle.importKey.bind(subtle) as (...args: unknown[]) => Promise<CryptoKey>
+      Object.defineProperty(subtle, 'importKey', {
+          configurable: true,
+          value: (alg: unknown, key: unknown, out: unknown, ext: unknown, usages: unknown) => {
+              derived = true
+              return originalImportKey(alg, key, out, ext, usages)
+          }
+      })
+      try {
+          let error: unknown
+          try { await decryptVGB1(envelope, 'guard-pass-123') } catch (caught) { error = caught }
+          assert(error instanceof CorruptEnvelopeError, 'out-of-range header')
+          assertEqual(derived, false, 'KDF must not run')
+      } finally {
+          delete (subtle as unknown as { importKey?: unknown }).importKey
+      }
+  })
+
+  it('writer guards reject invalid salts and iterations', async () => {
+      let saltError: unknown
+      try { await encryptVGB1('x', 'pass-1234567', 'not-a-salt') } catch (caught) { saltError = caught }
+      assert(saltError instanceof CorruptEnvelopeError, 'invalid salt')
+      let iterationError: unknown
+      try { await encryptVGB1('x', 'pass-1234567', generateSalt(), MAX_ENVELOPE_ITERATIONS + 1) } catch (caught) { iterationError = caught }
+      assert(iterationError instanceof RangeError, 'out-of-range iterations')
+  })
+
+  it('missing decompression support fails with a typed browser error', async () => {
+      const envelope = await encryptVGB1('decompress', 'decompress-pass', generateSalt())
+      const original = globalThis.DecompressionStream
+      Object.defineProperty(globalThis, 'DecompressionStream', { configurable: true, value: undefined })
+      let error: unknown
+      try { await decryptVGB1(envelope, 'decompress-pass') } catch (caught) { error = caught }
+      finally { Object.defineProperty(globalThis, 'DecompressionStream', { configurable: true, value: original }) }
+      assert(error instanceof UnsupportedBrowserError, 'missing DecompressionStream')
   })
 })
