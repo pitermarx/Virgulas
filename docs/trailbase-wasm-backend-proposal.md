@@ -1,6 +1,8 @@
 # TrailBase WASM backend and compact wire format — proposal
 
-Status: **proposal for decision**. Nothing in this document is implemented or approved; `docs/SPEC.vmd` is unchanged. The branch exists to review the direction before any code, schema or toolchain change.
+Status: **proposal with the Phase 1 backend prototype started** (§11). The endpoint is
+not wired into the app yet and `docs/SPEC.vmd` is unchanged; the existing Remote path remains
+the shipped path.
 
 Date: 2026-12-30
 
@@ -476,5 +478,31 @@ SPEC decision before implementation; this document does not change `SPEC.vmd`.
 5. **Scope of the first endpoint.** Wire-only VGB1 + CAS first, with v3 AAD/anti-rollback and
    binary model codec in separate sessions (recommended), or bundle envelope v3 with the cutover.
 
-If the direction is approved, the next session should be Phase 0 + the Rust-guest endpoint
-prototype on a branch, with the current Supabase fallback untouched and every test green.
+With the direction approved and the Rust-guest backend slice started, the next step is to finish
+Phase 1 (client codec/adapter, legacy upgrade, benchmark baseline) with the current Supabase
+fallback untouched and every test green.
+
+## 11. Prototype status (2026-12-31)
+
+Phase 1 has started with the Rust guest isolated from the app's shipped Remote path:
+
+- `scripts/trailbase/guest/` is a standalone Rust `cdylib` built for `wasm32-wasip2` against
+  `trailbase-wasm 0.6.1` (the crates.io release matching the pinned 0.36.3 server WIT). Its pure
+  protocol module has 6 host tests; the WASM-only endpoint module owns the HTTP routes, auth-user
+  binding, SQLite statements and headers.
+- `scripts/trailbase/traildepot/migrations/V110__vg_documents.sql` creates `vg_documents`.
+- `scripts/trailbase/Dockerfile` has a pinned `rust:1.101-slim-bookworm` builder stage and copies
+  `virgulas_document.wasm` into the image's `/app/traildepot/wasm/`. The image is not built by the
+  local test environment (no Docker daemon); the existing `validate-image` CI job exercises it.
+- `scripts/trailbase/smoke-endpoint.ts` is the real-HTTP smoke test for a test depot with
+  anonymous sign-in enabled. Against a downloaded TrailBase 0.36.3 binary on Windows ARM64 it
+  passed 21 checks: 401/404/400/415/413/304/412/204 status mapping, exact 1 KB and 5,000,000-byte
+  PUT/GET round trips, server revision/ETag transitions, stale `If-Match` and duplicate create
+  returning 412 with the current ETag, two-user isolation, exact byte caps and idempotent DELETE.
+  The release guest is about 570 KB and loaded in tens of milliseconds after its first compile
+  on that machine (indicative only, not a production benchmark).
+- Still to do before this is a candidate for cutover: TypeScript `VGB1` codec in `crypto2.ts` and
+  the endpoint adapter with `stale-write` retry in `syncEngine`, legacy `outlines` read-upgrade,
+  production Cargo/Docker CI validation, benchmark gates against the current TrailBase record
+  path, SPEC/README/CI changes, and the Supabase-removal/migration phase. The protocol cap in this
+  prototype uses the existing strict `< 5 MiB` payload limit pending open decision 3.

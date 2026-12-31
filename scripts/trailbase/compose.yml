@@ -11,6 +11,16 @@
 #   bun scripts/trailbase/smoke.ts        (API smoke test)
 #   docker compose -p virgulas-trail -f scripts/trailbase/compose.yml down
 #
+# Custom document-endpoint prototype: build the Rust guest and install it into
+# the mounted depot before starting (wasm/ is gitignored):
+#   cargo build --manifest-path scripts/trailbase/guest/Cargo.toml \
+#     --release --target wasm32-wasip2
+#   mkdir -p scripts/trailbase/traildepot/wasm
+#   cp .../virgulas_document_guest.wasm \
+#     scripts/trailbase/traildepot/wasm/virgulas_document.wasm
+# `smoke-endpoint.ts` needs anonymous sign-in enabled on a test depot, so do not
+# add it to a shared config.
+#
 # Mailpit UI http://127.0.0.1:8025 — captured verification emails.
 #
 # `require_email_verification` is not configurable in TrailBase v0.35.x: a new
